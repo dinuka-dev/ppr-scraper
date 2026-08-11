@@ -1,0 +1,213 @@
+# PPR Scraper
+
+Standalone FastAPI boundary for PPR property-source integrations. It provides
+process liveness, configuration/application seams, a Python mirror of PPR's
+version-1 canonical ingestion contract, a static source registry, persistent
+source operational status, an authenticated full-run trigger, and fetch-only
+Rightmove listing inspection. It can also reserve and run every eligible coded
+source sequentially. It submits completed canonical batches to PPR but does not
+connect to Rightmove yet.
+
+## Requirements
+
+- Python 3.12+
+- [uv](https://docs.astral.sh/uv/)
+
+## Development
+
+Install all application and development dependencies:
+
+```bash
+uv sync
+```
+
+Create a local environment file and supply non-placeholder values:
+
+```bash
+cp .env.example .env
+```
+
+Apply the scraper-owned migration to the existing PPR database separately from
+application startup:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -f migrations/001_create_scraper_sources.sql
+```
+
+Start one development server process:
+
+```bash
+uv run uvicorn ppr_scraper.app:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+Exercise public liveness:
+
+```bash
+curl http://127.0.0.1:8000/health
+# {"status":"ok"}
+```
+
+Inspect one canonical Rightmove listing by stable listing ID:
+
+```bash
+curl \
+  -H "Authorization: Bearer $SCRAPER_API_TOKEN" \
+  http://127.0.0.1:8000/v1/scrapers/rightmove/listings/123456
+```
+
+This operation remains available while Rightmove is disabled. It returns `409`
+while a full Rightmove run is reserved or active, `404` for a missing listing,
+`502` for a temporary Rightmove access or interpretation failure, and `501`
+until the existing scraper is connected. Inspection is fetch-only: it does not
+submit to PPR or change current or last-full-run source status.
+
+Start one enabled, idle Rightmove run:
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer $SCRAPER_API_TOKEN" \
+  http://127.0.0.1:8000/v1/scrapers/rightmove/run
+```
+
+An eligible run is atomically reserved and returns `202` with its unique
+`rightmove-`-prefixed batch reference before source work executes in process.
+Disabled or already-running sources return `409`. A successful source result is
+wrapped in one version-1 canonical batch, submitted to `PPR_INGESTION_URL` with
+`PPR_INGESTION_TOKEN`, and then recorded as idle and successful. PPR must return
+a 2xx JSON response containing `{"status":"accepted"}`; listing-level rejection
+details may accompany that acknowledgement without failing a batch that PPR
+accepted. Empty source results, source failures, non-2xx PPR responses, transport
+failures, and malformed acknowledgements return the source to idle and record a
+short safe failure category. Whole runs and ingestion requests are attempted
+once without automatic retry. Run work is not durable and does not survive a
+service restart.
+
+Start every enabled, idle coded source:
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer $SCRAPER_API_TOKEN" \
+  http://127.0.0.1:8000/v1/scrapers/run-all
+```
+
+The operation atomically reserves the complete eligible set, then returns `202`
+with `started` and `skipped` lists. Every started source has its own
+source-prefixed batch reference. Disabled, already-running, database-only, or
+unexpectedly missing-status sources are identified with a safe skip reason and
+are not invoked. Reserved sources run one at a time in static registry order;
+waiting sources remain `running`, each successful source submits an independent
+canonical batch, and one source failure does not prevent later sources from
+running. Run-all stores no parent run or aggregate result.
+
+Run the default, network-isolated test suite and static checks:
+
+```bash
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+```
+
+## Environment contract
+
+All settings are required. `.env` is supported for local development and is
+ignored by Git. Deployment platforms should inject the values directly.
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection URL for the existing PPR database. |
+| `SCRAPER_API_TOKEN` | Inbound static bearer token for protected scraper API operations. It is not used by `/health`. |
+| `PPR_INGESTION_URL` | Full URL of PPR's versioned canonical property-ingestion endpoint. |
+| `PPR_INGESTION_TOKEN` | Outbound bearer credential sent to PPR. Keep it distinct from `SCRAPER_API_TOKEN`. |
+
+The service validates this contract when the application factory runs and
+fails to start if a required value is missing or a URL is invalid. Secret
+values must never be committed; `.env.example` intentionally contains none.
+
+`create_app()` accepts an `ApplicationDependencies` instance, and `Settings`
+also accepts direct constructor values. Tests can therefore inject controlled
+configuration and a fake source registry without reading deployment environment
+variables or contacting live PostgreSQL, PPR, or source systems. Future database
+and HTTP clients belong in the same dependency container rather than being
+constructed by route code.
+
+## Source status persistence
+
+`migrations/001_create_scraper_sources.sql` creates the service-owned
+`scraper_sources` table. Migrations are operator-applied; startup never creates
+or changes schema.
+
+Before accepting requests, production startup connects to PostgreSQL, verifies
+that every required table column is queryable, resets stale `running` rows to
+`idle`, and inserts a disabled row for each missing coded source. Existing
+enabled state and last-run history are preserved. Database-only source rows are
+logged and ignored because only the static code registry can supply source
+implementations. PostgreSQL unavailability or a missing/incomplete table fails
+startup.
+
+The default test command remains network-isolated. Run the PostgreSQL migration
+and reconciliation integration coverage explicitly against a database on which
+the test user may create temporary schemas:
+
+```bash
+TEST_DATABASE_URL=postgresql://... uv run pytest -m integration
+```
+
+## Source integration contract
+
+Every coded source is registered with two asynchronous operations:
+
+- `scrape_all() -> list[CanonicalListing]` returns the usable canonical results
+  from one complete configured source scrape.
+- `fetch_listing(listing_id: str) -> CanonicalListing` fetches one stable source
+  listing ID without importing it.
+
+The source owns source-specific configuration, discovery, retrieval, parsing,
+first-occurrence source-listing-ID deduplication, individual-listing best effort,
+and adaptation to the canonical contract. When individual listings fail, the
+source logs their count and returns the usable canonical subset; returning no
+usable listings fails the full run without sending an empty batch. Shared
+orchestration owns source status, batch references and envelopes, PPR submission,
+safe persistent failure categories, and overall run outcome. Technical exceptions
+and tracebacks remain in batch-correlated application logs, while the database
+error excludes exception text, credentials, request headers, canonical batches,
+source payloads, and upstream HTML.
+
+Rightmove's only connection points are the `scrape_all` and `fetch_listing`
+operations exported by the `sources/rightmove/` package. Both currently raise
+`SourceNotIntegratedError`; they do
+not return examples or perform network, browser, parsing, pagination, or
+anti-bot work. Connect the already-developed scraper only inside those two
+operations. `fetch_listing` must distinguish a missing listing with
+`SourceListingNotFoundError` from an inaccessible or uninterpretable upstream
+with `SourceUpstreamError`.
+
+The checked-in tests use a generic fake source and never access Rightmove. A
+live Rightmove smoke test may be added only when the existing scraper is
+connected. It must be explicitly invoked and remain outside both the default
+`pytest` command and continuous integration.
+
+## Container and deployment
+
+Build and run locally:
+
+```bash
+docker build -t ppr-scraper .
+docker run --rm --env-file .env -p 8000:8000 ppr-scraper
+```
+
+The image starts this production command:
+
+```bash
+uvicorn ppr_scraper.app:create_app --factory --host 0.0.0.0 --port 8000
+```
+
+Deploy **exactly one replica with one application worker**. Do not add Uvicorn's
+`--workers` option, do not use a multiprocess process manager, and do not scale
+the container beyond one replica. This version will use in-process background
+work and startup reconciliation, so multiple processes or replicas could claim
+the same source work independently.
+
+Configure deployment liveness against unauthenticated `GET /health`. Liveness
+only confirms that the API process can respond; it deliberately does not test
+PostgreSQL readiness or read/mutate scraper source state.
