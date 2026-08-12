@@ -27,6 +27,10 @@ logger = logging.getLogger(__name__)
 
 PageFetcher = Callable[..., Awaitable[Any]]
 _NUMERIC_LISTING_ID = re.compile(r"^\d+$")
+_LISTING_URL_ID = re.compile(r"/properties/(\d+)")
+
+# Rightmove answers with these when a listing has been taken down.
+_MISSING_LISTING_STATUSES = frozenset({404, 410})
 
 
 class RightmoveClient:
@@ -78,13 +82,20 @@ class RightmoveClient:
         self,
         listing_id: str,
     ) -> FetchedListing:
-        """Download and parse one listing identified by its numeric ID."""
-        normalized_id = listing_id.strip()
-        if not _NUMERIC_LISTING_ID.fullmatch(normalized_id):
+        """Download and parse one listing identified by its numeric ID.
+
+        Rightmove is renumbering its listings, so an older ID redirects to the
+        same property under a newer one.  The listing is then reported under the
+        newer ID, which is the one later runs will also see.
+        """
+        requested_id = listing_id.strip()
+        if not _NUMERIC_LISTING_ID.fullmatch(requested_id):
             raise SourceListingNotFoundError("Rightmove listing ID must be numeric")
 
-        listing_url = f"{config.BASE_URL}/properties/{normalized_id}"
-        page = await self._download(listing_url, missing_is_not_found=True)
+        page = await self._download(
+            f"{config.BASE_URL}/properties/{requested_id}",
+            missing_is_not_found=True,
+        )
 
         try:
             page_model = extract_listing_page_model(page)
@@ -95,15 +106,30 @@ class RightmoveClient:
 
         property_data = page_model.get("propertyData")
         if not isinstance(property_data, dict) or not property_data:
-            raise SourceListingNotFoundError("Rightmove listing was not found")
+            # The page answered, so the listing exists; only its shape is
+            # unfamiliar.  Reporting that as a missing listing would hide the
+            # next change Rightmove makes to its pages.
+            raise SourceUpstreamError("Rightmove listing page carried no property")
+
+        # A redirect changes which listing was served, so the address the page
+        # finally came from decides which listing this is.
+        served_id = _served_listing_id(page, requested_id)
 
         returned_id = property_data.get("id")
-        if returned_id is not None and str(returned_id) != normalized_id:
+        if returned_id is not None and str(returned_id) != served_id:
+            # No redirect explains a page describing some other listing.
             raise SourceUpstreamError("Rightmove returned a different listing")
 
+        if served_id != requested_id:
+            logger.info(
+                "Rightmove listing has been renumbered [requested=%s served=%s]",
+                requested_id,
+                served_id,
+            )
+
         return FetchedListing(
-            listing_id=normalized_id,
-            listing_url=listing_url,
+            listing_id=served_id,
+            listing_url=f"{config.BASE_URL}/properties/{served_id}",
             page_model=page_model,
             page=page,
         )
@@ -176,11 +202,21 @@ class RightmoveClient:
             await asyncio.sleep(config.REQUEST_DELAY_SECONDS)
 
         status = getattr(page, "status", None)
-        if status == 404 and missing_is_not_found:
+        if status in _MISSING_LISTING_STATUSES and missing_is_not_found:
             raise SourceListingNotFoundError("Rightmove listing was not found")
         if not isinstance(status, int) or status >= 400:
             raise SourceUpstreamError("Rightmove returned an unsuccessful response")
         return page
+
+
+def _served_listing_id(page: Any, requested_id: str) -> str:
+    """Return the listing ID in the address a response finally came from.
+
+    Redirects are followed before a response is returned, so this is the
+    requested ID unless Rightmove sent the request somewhere else.
+    """
+    match = _LISTING_URL_ID.search(str(getattr(page, "url", "")))
+    return match.group(1) if match else requested_id
 
 
 def _search_results_from_page(page: Any) -> dict[str, Any]:

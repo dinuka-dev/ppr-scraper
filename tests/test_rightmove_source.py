@@ -12,7 +12,10 @@ from ppr_scraper.sources.rightmove import config, integration
 from ppr_scraper.sources.rightmove.client import RightmoveClient
 from ppr_scraper.sources.rightmove.mapping import map_listing
 from ppr_scraper.sources.rightmove.models import FetchedListing, ListingCandidate
-from ppr_scraper.sources.rightmove.parsing import extract_listing_page_model
+from ppr_scraper.sources.rightmove.parsing import (
+    RightmovePageParseError,
+    extract_listing_page_model,
+)
 
 
 class FakeSelectorResult:
@@ -34,8 +37,10 @@ class FakePage:
         next_data: dict[str, Any] | None = None,
         scripts: list[str] | None = None,
         body: bytes = b"",
+        url: str = "",
     ) -> None:
         self.status = status
+        self.url = url
         self.body = body
         self.encoding = "utf-8"
         self._next_data = next_data
@@ -105,6 +110,51 @@ def property_model(
             }
         },
     }
+
+
+def browser_rendered_scripts(
+    *,
+    listing_id: str = "123",
+    price: float = 2_500_000,
+    size_sqft: float | None = 12_000,
+) -> list[str]:
+    """Return the scripts of a listing page that renders in the browser.
+
+    Those pages carry page configuration first and the listing itself later.
+    """
+    building = {
+        "id": listing_id,
+        "description": (
+            "<b>Modern office</b><br />with 12 allocated car parking spaces."
+        ),
+        "keyFeatures": ["Central London office", "Passenger lift"],
+        "transactionType": "SALES",
+        "tenureType": "FREEHOLD",
+        "status": "AVAILABLE",
+        "archived": False,
+        "pricing": {"price": price, "displayQualifier": "GUIDE_PRICE"},
+        "sizing": {"unit": "SQFT", "size": size_sqft, "minSize": None, "maxSize": None},
+        "location": {
+            "displayAddress": "1 Example Road, London, SW1A 1AA",
+            "postcode": {"outcode": "SW1A", "incode": "1AA"},
+            "latitude": 51.5,
+            "longitude": -0.12,
+        },
+        "primaryPropertyClassification": {
+            "propertyClassificationType": "OFFICES",
+            "propertyClassificationSubType": "OFFICE",
+        },
+        "media": {"photos": [{"uri": "property-photo/example.jpeg"}]},
+    }
+    hydration_data = json.dumps(
+        {"loaderData": {"0-0": {"propertyListing": {"building": building}}}}
+    )
+
+    return [
+        'window.PAGE_MODEL = {"featureSwitches": {}, "deviceType": "desktop"};',
+        f"window.__staticRouterHydrationData = "
+        f"JSON.parse({json.dumps(hydration_data)});",
+    ]
 
 
 def candidate(
@@ -250,6 +300,69 @@ def test_parser_supports_the_packed_page_model() -> None:
     assert page_model == {"propertyData": {"id": 123}}
 
 
+def test_parser_reads_a_browser_rendered_listing_page() -> None:
+    page_model = extract_listing_page_model(
+        FakePage(scripts=browser_rendered_scripts())
+    )
+
+    property_data = page_model["propertyData"]
+    assert property_data["id"] == "123"
+    assert property_data["propertySubType"] == "Office"
+    assert property_data["address"] == {
+        "displayAddress": "1 Example Road, London, SW1A 1AA",
+        "outcode": "SW1A",
+        "incode": "1AA",
+    }
+    assert property_data["sizings"] == [
+        {"unit": "sqft", "minimumSize": None, "maximumSize": 12_000}
+    ]
+    assert property_data["status"] == {"archived": False, "published": True}
+    assert property_data["images"] == [
+        {"url": "https://media.rightmove.co.uk/property-photo/example.jpeg"}
+    ]
+    assert page_model["analyticsInfo"]["analyticsProperty"] == {
+        "price": 2_500_000,
+        "priceQualifier": "Guide Price",
+    }
+
+
+def test_parser_rejects_page_configuration_that_carries_no_listing() -> None:
+    configuration_only = ['window.PAGE_MODEL = {"featureSwitches": {}};']
+
+    with pytest.raises(RightmovePageParseError):
+        extract_listing_page_model(FakePage(scripts=configuration_only))
+
+
+def test_browser_rendered_listing_maps_to_the_canonical_shape() -> None:
+    page = FakePage(scripts=browser_rendered_scripts())
+    fetched = FetchedListing(
+        listing_id="123",
+        listing_url="https://www.rightmove.co.uk/properties/123",
+        page_model=extract_listing_page_model(page),
+        page=page,
+    )
+
+    listing = map_listing(fetched, require_full_run_match=False)
+
+    assert listing is not None
+    assert listing.status == "available"
+    assert listing.address == "1 Example Road, London, SW1A 1AA"
+    assert listing.postcode == "SW1A 1AA"
+    assert listing.latitude == 51.5
+    assert listing.property_type == "Office"
+    assert listing.sector == "Offices"
+    assert listing.transaction_type == "buy"
+    assert listing.tenure == "freehold"
+    assert listing.price == 2_500_000
+    assert listing.price_qualifier == "Guide Price"
+    assert listing.property_size_sqft == 12_000
+    assert listing.parking_spaces == 12
+    assert listing.description == "Modern office with 12 allocated car parking spaces."
+    assert listing.image_url == (
+        "https://media.rightmove.co.uk/property-photo/example.jpeg"
+    )
+
+
 @pytest.mark.anyio
 async def test_client_discovers_first_occurrence_across_locations(
     monkeypatch: pytest.MonkeyPatch,
@@ -304,6 +417,70 @@ async def test_client_distinguishes_missing_and_invalid_listing_ids(
     with pytest.raises(SourceListingNotFoundError):
         await client.fetch_listing("123")
     assert calls == 1
+
+
+@pytest.mark.anyio
+async def test_client_treats_a_withdrawn_listing_as_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "REQUEST_DELAY_SECONDS", 0)
+
+    async def fetch_page(_: str, **__: Any) -> FakePage:
+        return FakePage(status=410)
+
+    with pytest.raises(SourceListingNotFoundError):
+        await RightmoveClient(fetch_page).fetch_listing("123")
+
+
+@pytest.mark.anyio
+async def test_client_follows_a_renumbered_listing_to_its_new_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "REQUEST_DELAY_SECONDS", 0)
+    new_id = "760579516703745"
+
+    async def fetch_page(_: str, **__: Any) -> FakePage:
+        # Requesting the old ID lands on the same property renumbered.
+        return FakePage(
+            url=f"https://www.rightmove.co.uk/properties/{new_id}",
+            scripts=browser_rendered_scripts(listing_id=new_id),
+        )
+
+    fetched = await RightmoveClient(fetch_page).fetch_listing("88115928")
+
+    assert fetched.listing_id == new_id
+    assert fetched.listing_url == f"https://www.rightmove.co.uk/properties/{new_id}"
+
+
+@pytest.mark.anyio
+async def test_client_rejects_a_different_listing_without_a_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "REQUEST_DELAY_SECONDS", 0)
+
+    async def fetch_page(_: str, **__: Any) -> FakePage:
+        return FakePage(
+            url="https://www.rightmove.co.uk/properties/123",
+            scripts=browser_rendered_scripts(listing_id="456"),
+        )
+
+    with pytest.raises(SourceUpstreamError):
+        await RightmoveClient(fetch_page).fetch_listing("123")
+
+
+@pytest.mark.anyio
+async def test_client_reports_an_unreadable_listing_page_as_an_upstream_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "REQUEST_DELAY_SECONDS", 0)
+    packed_values = [{"metadata": 1}, {"id": 2}, 123]
+    wrapper = {"data": json.dumps(packed_values)}
+
+    async def fetch_page(_: str, **__: Any) -> FakePage:
+        return FakePage(scripts=[f"window.__PAGE_MODEL = {json.dumps(wrapper)};"])
+
+    with pytest.raises(SourceUpstreamError):
+        await RightmoveClient(fetch_page).fetch_listing("123")
 
 
 @pytest.mark.anyio
