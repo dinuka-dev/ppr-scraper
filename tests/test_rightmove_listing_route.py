@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import socket
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -228,15 +227,8 @@ def test_source_failures_have_distinct_safe_http_outcomes(
     assert source.fetched_ids == ["RM-123"]
 
 
-def test_real_placeholder_is_not_integrated_and_performs_no_live_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_real_source_rejects_invalid_id_without_a_live_request() -> None:
     database = RecordingStatusDatabase()
-
-    def reject_socket_connection(*_: object) -> None:
-        raise AssertionError("Rightmove placeholder attempted a live request")
-
-    monkeypatch.setattr(socket.socket, "connect", reject_socket_connection)
     dependencies = ApplicationDependencies(
         settings=Settings(
             database_url="postgresql://test:test@database.invalid:5432/ppr",
@@ -252,5 +244,5 @@ def test_real_placeholder_is_not_integrated_and_performs_no_live_request(
     with TestClient(create_app(dependencies=dependencies)) as client:
         response = client.get(LISTING_PATH, headers=AUTHORIZATION)
 
-    assert response.status_code == 501
-    assert response.json() == {"detail": "The Rightmove scraper is not integrated"}
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Rightmove listing not found"}

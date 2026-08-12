@@ -5,8 +5,8 @@ process liveness, configuration/application seams, a Python mirror of PPR's
 version-1 canonical ingestion contract, a static source registry, persistent
 source operational status, an authenticated full-run trigger, and fetch-only
 Rightmove listing inspection. It can also reserve and run every eligible coded
-source sequentially. It submits completed canonical batches to PPR but does not
-connect to Rightmove yet.
+source sequentially. Completed Rightmove results are adapted to the canonical
+contract and submitted to PPR.
 
 ## Requirements
 
@@ -57,10 +57,11 @@ curl \
 ```
 
 This operation remains available while Rightmove is disabled. It returns `409`
-while a full Rightmove run is reserved or active, `404` for a missing listing,
-`502` for a temporary Rightmove access or interpretation failure, and `501`
-until the existing scraper is connected. Inspection is fetch-only: it does not
-submit to PPR or change current or last-full-run source status.
+while a full Rightmove run is reserved or active, `404` for a missing or invalid
+listing ID, and `502` for a temporary Rightmove access or interpretation
+failure. Inspection is fetch-only: it does not submit to PPR or change current
+or last-full-run source status. Numeric Rightmove listing IDs are accepted;
+listing URLs are not.
 
 Start one enabled, idle Rightmove run:
 
@@ -107,6 +108,16 @@ uv run pytest
 uv run ruff check .
 uv run ruff format --check .
 ```
+
+Run the opt-in live Rightmove smoke test with a current listing ID:
+
+```bash
+RUN_RIGHTMOVE_LIVE=1 \
+RIGHTMOVE_LIVE_LISTING_ID=164227544 \
+uv run pytest -m live tests/test_rightmove_live.py
+```
+
+The normal test suite never makes a Rightmove request.
 
 ## Environment contract
 
@@ -173,19 +184,30 @@ and tracebacks remain in batch-correlated application logs, while the database
 error excludes exception text, credentials, request headers, canonical batches,
 source payloads, and upstream HTML.
 
-Rightmove's only connection points are the `scrape_all` and `fetch_listing`
-operations exported by the `sources/rightmove/` package. Both currently raise
-`SourceNotIntegratedError`; they do
-not return examples or perform network, browser, parsing, pagination, or
-anti-bot work. Connect the already-developed scraper only inside those two
-operations. `fetch_listing` must distinguish a missing listing with
+Rightmove's only public connection points are the `scrape_all` and
+`fetch_listing` operations exported by the `sources/rightmove/` package. The
+source uses Scrapling's asynchronous static fetcher with Chrome impersonation.
+It does not launch a browser. Full runs search the fixed locations and limits in
+`sources/rightmove/config.py`, paginate every location, preserve the first
+occurrence while deduplicating listing IDs, pre-filter sector candidates, and
+fetch at most `MAX_CONCURRENT_DETAIL_REQUESTS` detail pages at once.
+
+The fixed full-run scope is £1,000,000–£7,000,000, no more than 30,000 square
+feet, across London, Essex, Hertfordshire, Berkshire, Buckinghamshire, Kent,
+Surrey, and South East. Target sectors are healthcare, education, offices,
+leisure, and small industrial sites. Listings without a usable square-foot size
+are skipped because the canonical contract requires that value for an available
+listing. Single-listing inspection does not apply the full-run market filters;
+an otherwise available listing missing its address or size is returned with an
+`unknown` status.
+
+`fetch_listing` distinguishes a missing listing with
 `SourceListingNotFoundError` from an inaccessible or uninterpretable upstream
 with `SourceUpstreamError`.
 
-The checked-in tests use a generic fake source and never access Rightmove. A
-live Rightmove smoke test may be added only when the existing scraper is
-connected. It must be explicitly invoked and remain outside both the default
-`pytest` command and continuous integration.
+The checked-in normal tests use fakes and never access Rightmove. The live smoke
+test is guarded by explicit environment opt-in and remains outside continuous
+integration.
 
 ## Container and deployment
 

@@ -448,9 +448,20 @@ def test_failed_status_write_logs_both_run_and_database_failures(
     )
 
 
-def test_real_rightmove_placeholder_records_safe_not_integrated_failure() -> None:
+def test_real_rightmove_upstream_failure_is_recorded_safely(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     database = RecordingDatabase()
     requests: list[Request] = []
+
+    class UnavailableRightmoveClient:
+        async def discover_candidates(self) -> list[object]:
+            raise SourceUpstreamError("original source traceback detail")
+
+    monkeypatch.setattr(
+        "ppr_scraper.sources.rightmove.integration.RightmoveClient",
+        UnavailableRightmoveClient,
+    )
 
     def unexpected_submission(request: Request) -> Response:
         requests.append(request)
@@ -467,4 +478,4 @@ def test_real_rightmove_placeholder_records_safe_not_integrated_failure() -> Non
     assert requests == []
     assert database.source_row["current_status"] == "idle"
     assert database.source_row["last_run_status"] == "failed"
-    assert database.source_row["error"] == "Source scraper is not integrated"
+    assert database.source_row["error"] == "Source execution failed"

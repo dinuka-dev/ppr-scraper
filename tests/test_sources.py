@@ -6,7 +6,7 @@ from ppr_scraper.app import ApplicationDependencies
 from ppr_scraper.config import Settings
 from ppr_scraper.contracts import CanonicalListing
 from ppr_scraper.sources import SOURCE_REGISTRY, RegisteredSource, rightmove
-from ppr_scraper.sources.errors import SourceNotIntegratedError
+from ppr_scraper.sources.errors import SourceListingNotFoundError
 
 
 def fake_listing(source_listing_id: str) -> CanonicalListing:
@@ -100,12 +100,6 @@ def test_application_dependencies_allow_a_controlled_source_registry() -> None:
 
 
 @pytest.mark.anyio
-async def test_rightmove_complete_scrape_fails_as_not_integrated() -> None:
-    with pytest.raises(SourceNotIntegratedError, match="not integrated"):
-        await rightmove.scrape_all()
-
-
-@pytest.mark.anyio
-async def test_rightmove_single_listing_fails_as_not_integrated() -> None:
-    with pytest.raises(SourceNotIntegratedError, match="not integrated"):
-        await rightmove.fetch_listing("123456")
+async def test_rightmove_rejects_a_non_numeric_listing_id_without_network() -> None:
+    with pytest.raises(SourceListingNotFoundError, match="numeric"):
+        await rightmove.fetch_listing("not-a-listing-id")

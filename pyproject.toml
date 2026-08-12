@@ -13,6 +13,7 @@ dependencies = [
     "fastapi>=0.116.0,<1",
     "httpx2>=2.10.0,<3",
     "pydantic-settings>=2.10.0,<3",
+    "scrapling[fetchers]>=0.4.11,<0.5",
     "uvicorn[standard]>=0.35.0,<1",
 ]
 
@@ -26,6 +27,7 @@ dev = [
 addopts = ["-ra", "--strict-config", "--strict-markers"]
 markers = [
     "integration: requires TEST_DATABASE_URL and a disposable PostgreSQL schema",
+    "live: requires explicit opt-in and access to the live source system",
 ]
 testpaths = ["tests"]
 

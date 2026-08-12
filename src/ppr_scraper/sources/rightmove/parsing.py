@@ -1,0 +1,149 @@
+"""Extract Rightmove's embedded JSON from downloaded pages."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+
+class RightmovePageParseError(ValueError):
+    """A Rightmove page did not contain the expected structured data."""
+
+
+def extract_search_data(page: Any) -> dict[str, Any]:
+    """Return the ``__NEXT_DATA__`` object from a search page."""
+    raw_json = page.css("script#__NEXT_DATA__::text").get()
+    if not raw_json:
+        raise RightmovePageParseError("Search page is missing __NEXT_DATA__")
+
+    try:
+        parsed = json.loads(raw_json)
+    except (TypeError, json.JSONDecodeError) as error:
+        raise RightmovePageParseError("Search page contains invalid JSON") from error
+
+    if not isinstance(parsed, dict):
+        raise RightmovePageParseError("Search page JSON is not an object")
+    return parsed
+
+
+def extract_listing_page_model(page: Any) -> dict[str, Any]:
+    """Return the structured property model from a listing page."""
+    for script in page.css("script::text").getall():
+        if not script:
+            continue
+        if "window.PAGE_MODEL" in script:
+            return _extract_assigned_json(script, "window.PAGE_MODEL")
+        if "window.__PAGE_MODEL" in script:
+            packed_model = _extract_assigned_json(script, "window.__PAGE_MODEL")
+            encoded_data = packed_model.get("data")
+            if not isinstance(encoded_data, str):
+                raise RightmovePageParseError(
+                    "Packed listing page model is missing its data"
+                )
+            return _unpack_page_model(encoded_data)
+
+    raise RightmovePageParseError("Listing page is missing its page model")
+
+
+def page_body_text(page: Any) -> str:
+    """Return a response body as text for small fallback searches."""
+    body = page.body
+    if isinstance(body, bytes):
+        return body.decode(getattr(page, "encoding", None) or "utf-8", errors="replace")
+    return str(body)
+
+
+def _extract_assigned_json(script: str, marker: str) -> dict[str, Any]:
+    """Read one balanced JSON object assigned to a JavaScript variable."""
+    marker_position = script.find(marker)
+    equals_position = script.find("=", marker_position)
+    object_start = script.find("{", equals_position)
+
+    if marker_position < 0 or equals_position < 0 or object_start < 0:
+        raise RightmovePageParseError(f"Could not find JSON assigned to {marker}")
+
+    depth = 0
+    inside_string = False
+    escaped = False
+
+    for position in range(object_start, len(script)):
+        character = script[position]
+
+        if inside_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                inside_string = False
+            continue
+
+        if character == '"':
+            inside_string = True
+        elif character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                raw_json = script[object_start : position + 1]
+                try:
+                    parsed = json.loads(raw_json)
+                except json.JSONDecodeError as error:
+                    raise RightmovePageParseError(
+                        f"Page model assigned to {marker} contains invalid JSON"
+                    ) from error
+                if not isinstance(parsed, dict):
+                    raise RightmovePageParseError(
+                        f"Page model assigned to {marker} is not an object"
+                    )
+                return parsed
+
+    raise RightmovePageParseError(f"Could not find the end of {marker}")
+
+
+def _unpack_page_model(encoded_data: str) -> dict[str, Any]:
+    """Expand Rightmove's index-referenced ``__PAGE_MODEL`` representation."""
+    try:
+        packed_values = json.loads(encoded_data)
+    except json.JSONDecodeError as error:
+        raise RightmovePageParseError(
+            "Packed page model contains invalid JSON"
+        ) from error
+
+    if not isinstance(packed_values, list) or not packed_values:
+        raise RightmovePageParseError("Packed page model is empty")
+
+    unpacked_values: dict[int, Any] = {}
+
+    def unpack(index: int) -> Any:
+        value = packed_values[index]
+
+        if isinstance(value, dict):
+            if index in unpacked_values:
+                return unpacked_values[index]
+            unpacked_object: dict[str, Any] = {}
+            unpacked_values[index] = unpacked_object
+            for key, child in value.items():
+                unpacked_object[key] = unpack_child(child)
+            return unpacked_object
+
+        if isinstance(value, list):
+            if index in unpacked_values:
+                return unpacked_values[index]
+            unpacked_list: list[Any] = []
+            unpacked_values[index] = unpacked_list
+            for child in value:
+                unpacked_list.append(unpack_child(child))
+            return unpacked_list
+
+        return value
+
+    def unpack_child(value: Any) -> Any:
+        if isinstance(value, int) and 0 <= value < len(packed_values):
+            return unpack(value)
+        return value
+
+    root = unpack(0)
+    if not isinstance(root, dict):
+        raise RightmovePageParseError("Packed page model root is not an object")
+    return root

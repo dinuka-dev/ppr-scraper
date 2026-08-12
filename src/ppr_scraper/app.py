@@ -95,9 +95,9 @@ def create_app(*, dependencies: ApplicationDependencies | None = None) -> FastAP
         title="PPR Scraper",
         version="0.1.0",
         description="Internal boundary for PPR property-source integrations.",
-        docs_url=None,
-        redoc_url=None,
-        openapi_url=None,
+        # docs_url=None,
+        # redoc_url=None,
+        # openapi_url=None,
         lifespan=lifespan,
     )
     app.state.dependencies = resolved_dependencies
