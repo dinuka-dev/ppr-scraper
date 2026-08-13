@@ -16,6 +16,7 @@ from ppr_scraper.database import (
     SkippedSourceReservation,
     SourceReservationResult,
 )
+from ppr_scraper.ingestion import PprIngestionAcceptance
 from ppr_scraper.sources import RegisteredSource
 
 RUN_ALL_PATH = "/v1/scrapers/run-all"
@@ -130,8 +131,16 @@ class RecordingRunAllDatabase:
         self,
         source_name: str,
         completed_at: datetime,
+        *,
+        submitted_count: int,
+        imported_count: int,
+        rejected_count: int | None,
+        property_batch_id: int,
     ) -> None:
         self.completion_order.append(source_name)
+        assert submitted_count == imported_count == 1
+        assert rejected_count == 0
+        assert property_batch_id > 0
         self.rows[source_name].update(
             current_status="idle",
             last_run_status="success",
@@ -158,8 +167,17 @@ class RecordingRunAllDatabase:
 class RecordingIngestionClient:
     submissions: list[IngestionBatchV1] = field(default_factory=list)
 
-    async def submit_batch(self, batch: IngestionBatchV1) -> None:
+    async def submit_batch(self, batch: IngestionBatchV1) -> PprIngestionAcceptance:
         self.submissions.append(batch)
+        return PprIngestionAcceptance(
+            status="accepted",
+            batch_id=len(self.submissions),
+            batch_reference=batch.batch_reference,
+            replayed=False,
+            received_count=len(batch.listings),
+            inserted_count=len(batch.listings),
+            rejected_count=0,
+        )
 
     async def close(self) -> None:
         pass

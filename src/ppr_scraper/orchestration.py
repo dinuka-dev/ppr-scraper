@@ -35,6 +35,11 @@ class RunStatusDatabase(Protocol):
         self,
         source_name: str,
         completed_at: datetime,
+        *,
+        submitted_count: int,
+        imported_count: int,
+        rejected_count: int | None,
+        property_batch_id: int,
     ) -> None: ...
 
     async def complete_source_failure(
@@ -91,7 +96,7 @@ async def run_claimed_source(
         len(listings),
     )
     try:
-        await ingestion_client.submit_batch(batch)
+        acceptance = await ingestion_client.submit_batch(batch)
     except Exception as error:
         logger.exception(
             "PPR submission failed [batch_reference=%s source=%s]",
@@ -107,13 +112,27 @@ async def run_claimed_source(
         return
 
     logger.info(
-        "PPR submission accepted [batch_reference=%s source=%s]",
+        "PPR submission accepted "
+        "[batch_reference=%s source=%s property_batch_id=%d "
+        "submitted_count=%d imported_count=%d rejected_count=%s replayed=%s]",
         batch_reference,
         source.slug,
+        acceptance.batch_id,
+        len(listings),
+        acceptance.imported_count,
+        acceptance.rejected_count,
+        acceptance.replayed,
     )
     completed_at = datetime.now(UTC)
     try:
-        await database.complete_source_success(source.slug, completed_at)
+        await database.complete_source_success(
+            source.slug,
+            completed_at,
+            submitted_count=len(listings),
+            imported_count=acceptance.imported_count,
+            rejected_count=acceptance.rejected_count,
+            property_batch_id=acceptance.batch_id,
+        )
     except Exception:
         logger.exception(
             "Could not record successful source run [batch_reference=%s source=%s]",

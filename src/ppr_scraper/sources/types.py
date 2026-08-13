@@ -21,8 +21,10 @@ class RegisteredSource:
     It returns listings only. Shared orchestration owns source status, batch
     references and envelopes, overall run outcomes, and PPR submission.
     ``fetch_listing`` is the fetch-only operation for one stable source ID.
+    ``name`` is the service-owned human-readable label returned to clients.
     """
 
     slug: str
     scrape_all: ScrapeAllOperation
     fetch_listing: FetchListingOperation
+    name: str | None = None

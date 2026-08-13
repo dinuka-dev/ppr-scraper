@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Literal
+from datetime import UTC, datetime
+from typing import Literal, cast
+from uuid import uuid4
 
 import asyncpg
 from asyncpg import Connection, Pool
 
 logger = logging.getLogger(__name__)
+
+RESTART_INTERRUPTION_ERROR = "Scrape interrupted by service restart."
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,24 +42,62 @@ class SkippedSourceReservation:
     reason: SkipReason
 
 
+AttemptStatus = Literal["running", "success", "failed"]
+
+
+@dataclass(frozen=True, slots=True)
+class SourceRunClaim:
+    """Correlation details persisted by one successful atomic reservation."""
+
+    source_name: str
+    started_at: datetime
+    batch_reference: str
+
+
+@dataclass(frozen=True, slots=True)
+class SourceAttemptRecord:
+    """Current or latest attempt data read from one source-status row."""
+
+    status: AttemptStatus
+    started_at: datetime | None
+    completed_at: datetime | None
+    batch_reference: str | None
+    submitted_count: int | None
+    imported_count: int | None
+    rejected_count: int | None
+    property_batch_id: int | None
+    error: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SourceStatusRecord:
+    """Persistent status projection for one requested coded source."""
+
+    source_name: str
+    enabled: bool
+    latest_attempt: SourceAttemptRecord | None
+
+
 @dataclass(frozen=True, slots=True)
 class SourceReservationResult:
     """Atomic run-all reservation in deterministic source-registry order."""
 
     reserved_source_names: tuple[str, ...]
     skipped_sources: tuple[SkippedSourceReservation, ...]
+    reserved_runs: tuple[SourceRunClaim, ...] = ()
 
 
 async def reconcile_source_status(
     connection: Connection,
     registered_source_names: Collection[str],
 ) -> ReconciliationResult:
-    """Reset stale work and register every coded source without overwriting state.
+    """Fail interrupted work and register coded sources without overwriting state.
 
     The initial query deliberately reads every required column. PostgreSQL will
     therefore reject startup when the migration is missing or incomplete.
     """
     source_names = tuple(registered_source_names)
+    reconciled_at = datetime.now(UTC)
 
     async with connection.transaction():
         rows = await connection.fetch(
@@ -64,9 +105,17 @@ async def reconcile_source_status(
             SELECT
                 source_name,
                 current_status,
-                last_run_status,
-                last_run,
-                error,
+                current_started_at,
+                current_batch_reference,
+                latest_run_status,
+                latest_started_at,
+                latest_completed_at,
+                latest_batch_reference,
+                latest_submitted_count,
+                latest_imported_count,
+                latest_rejected_count,
+                latest_property_batch_id,
+                latest_error,
                 enabled
             FROM scraper_sources
             """
@@ -76,9 +125,23 @@ async def reconcile_source_status(
         reset_result = await connection.execute(
             """
             UPDATE scraper_sources
-            SET current_status = 'idle'
+            SET
+                current_status = 'idle',
+                current_started_at = NULL,
+                current_batch_reference = NULL,
+                latest_run_status = 'failed',
+                latest_started_at = current_started_at,
+                latest_completed_at = $1,
+                latest_batch_reference = current_batch_reference,
+                latest_submitted_count = NULL,
+                latest_imported_count = NULL,
+                latest_rejected_count = NULL,
+                latest_property_batch_id = NULL,
+                latest_error = $2
             WHERE current_status = 'running'
-            """
+            """,
+            reconciled_at,
+            RESTART_INTERRUPTION_ERROR,
         )
 
         for source_name in source_names:
@@ -113,20 +176,129 @@ def _affected_row_count(command_status: str) -> int:
         return 0
 
 
-async def claim_source_run(connection: Connection, source_name: str) -> bool:
-    """Atomically reserve one enabled, idle source without changing its history."""
-    claimed_source = await connection.fetchval(
+def _new_source_run_claim(source_name: str) -> SourceRunClaim:
+    """Create source-prefixed correlation details for an attempted reservation."""
+    return SourceRunClaim(
+        source_name=source_name,
+        started_at=datetime.now(UTC),
+        batch_reference=f"{source_name}-{uuid4()}",
+    )
+
+
+async def claim_source_run(
+    connection: Connection,
+    source_name: str,
+) -> SourceRunClaim | None:
+    """Atomically reserve one enabled, idle source and persist its attempt."""
+    claim = _new_source_run_claim(source_name)
+    claimed_row = await connection.fetchrow(
         """
         UPDATE scraper_sources
-        SET current_status = 'running'
+        SET
+            current_status = 'running',
+            current_started_at = $2,
+            current_batch_reference = $3
         WHERE source_name = $1
           AND enabled = TRUE
           AND current_status = 'idle'
-        RETURNING source_name
+        RETURNING source_name, current_started_at, current_batch_reference
         """,
         source_name,
+        claim.started_at,
+        claim.batch_reference,
     )
-    return claimed_source is not None
+    if claimed_row is None:
+        return None
+    return SourceRunClaim(
+        source_name=claimed_row["source_name"],
+        started_at=claimed_row["current_started_at"],
+        batch_reference=claimed_row["current_batch_reference"],
+    )
+
+
+async def read_registered_source_statuses(
+    connection: Connection,
+    registered_source_names: Collection[str],
+) -> tuple[SourceStatusRecord, ...]:
+    """Read coded sources only and preserve their supplied registry order."""
+    source_names = tuple(registered_source_names)
+    rows = await connection.fetch(
+        """
+        SELECT
+            source_name,
+            current_status,
+            current_started_at,
+            current_batch_reference,
+            latest_run_status,
+            latest_started_at,
+            latest_completed_at,
+            latest_batch_reference,
+            latest_submitted_count,
+            latest_imported_count,
+            latest_rejected_count,
+            latest_property_batch_id,
+            latest_error,
+            enabled
+        FROM scraper_sources
+        WHERE source_name = ANY($1::text[])
+        """,
+        list(source_names),
+    )
+    rows_by_name = {row["source_name"]: row for row in rows}
+    missing_source_names = [name for name in source_names if name not in rows_by_name]
+    if missing_source_names:
+        raise LookupError(
+            "Scraper source status is missing for " + ", ".join(missing_source_names)
+        )
+    return tuple(_source_status_record(rows_by_name[name]) for name in source_names)
+
+
+def _source_status_record(row: Mapping[str, object]) -> SourceStatusRecord:
+    """Project one database row without leaking an older result while running."""
+    current_status = row["current_status"]
+    if current_status == "running":
+        attempt = SourceAttemptRecord(
+            status="running",
+            started_at=cast(datetime | None, row["current_started_at"]),
+            completed_at=None,
+            batch_reference=cast(str | None, row["current_batch_reference"]),
+            submitted_count=None,
+            imported_count=None,
+            rejected_count=None,
+            property_batch_id=None,
+            error=None,
+        )
+    elif row["latest_run_status"] == "failed":
+        attempt = SourceAttemptRecord(
+            status="failed",
+            started_at=cast(datetime | None, row["latest_started_at"]),
+            completed_at=cast(datetime | None, row["latest_completed_at"]),
+            batch_reference=cast(str | None, row["latest_batch_reference"]),
+            submitted_count=None,
+            imported_count=None,
+            rejected_count=None,
+            property_batch_id=None,
+            error=cast(str | None, row["latest_error"]),
+        )
+    elif row["latest_run_status"] == "success":
+        attempt = SourceAttemptRecord(
+            status="success",
+            started_at=cast(datetime | None, row["latest_started_at"]),
+            completed_at=cast(datetime | None, row["latest_completed_at"]),
+            batch_reference=cast(str | None, row["latest_batch_reference"]),
+            submitted_count=cast(int | None, row["latest_submitted_count"]),
+            imported_count=cast(int | None, row["latest_imported_count"]),
+            rejected_count=cast(int | None, row["latest_rejected_count"]),
+            property_batch_id=cast(int | None, row["latest_property_batch_id"]),
+            error=None,
+        )
+    else:
+        attempt = None
+    return SourceStatusRecord(
+        source_name=str(row["source_name"]),
+        enabled=bool(row["enabled"]),
+        latest_attempt=attempt,
+    )
 
 
 async def reserve_eligible_sources(
@@ -153,6 +325,7 @@ async def reserve_eligible_sources(
         rows_by_name = {row["source_name"]: row for row in rows}
 
         reserved_source_names: list[str] = []
+        reserved_runs: list[SourceRunClaim] = []
         skipped_sources: list[SkippedSourceReservation] = []
         for source_name in source_names:
             row = rows_by_name.get(source_name)
@@ -170,15 +343,22 @@ async def reserve_eligible_sources(
                 )
             else:
                 reserved_source_names.append(source_name)
+                reserved_runs.append(_new_source_run_claim(source_name))
 
-        if reserved_source_names:
-            await connection.execute(
+        if reserved_runs:
+            await connection.executemany(
                 """
                 UPDATE scraper_sources
-                SET current_status = 'running'
-                WHERE source_name = ANY($1::text[])
+                SET
+                    current_status = 'running',
+                    current_started_at = $2,
+                    current_batch_reference = $3
+                WHERE source_name = $1
                 """,
-                reserved_source_names,
+                [
+                    (run.source_name, run.started_at, run.batch_reference)
+                    for run in reserved_runs
+                ],
             )
 
         database_only_names = sorted(set(rows_by_name) - registered_source_name_set)
@@ -190,7 +370,87 @@ async def reserve_eligible_sources(
     return SourceReservationResult(
         reserved_source_names=tuple(reserved_source_names),
         skipped_sources=tuple(skipped_sources),
+        reserved_runs=tuple(reserved_runs),
     )
+
+
+async def complete_source_success(
+    connection: Connection,
+    source_name: str,
+    completed_at: datetime,
+    *,
+    submitted_count: int,
+    imported_count: int,
+    rejected_count: int | None,
+    property_batch_id: int,
+) -> None:
+    """Replace the latest result with one accepted PPR ingestion outcome."""
+    result = await connection.execute(
+        """
+        UPDATE scraper_sources
+        SET
+            current_status = 'idle',
+            current_started_at = NULL,
+            current_batch_reference = NULL,
+            latest_run_status = 'success',
+            latest_started_at = current_started_at,
+            latest_completed_at = $2,
+            latest_batch_reference = current_batch_reference,
+            latest_submitted_count = $3,
+            latest_imported_count = $4,
+            latest_rejected_count = $5,
+            latest_property_batch_id = $6,
+            latest_error = NULL
+        WHERE source_name = $1
+          AND current_status = 'running'
+        """,
+        source_name,
+        completed_at,
+        submitted_count,
+        imported_count,
+        rejected_count,
+        property_batch_id,
+    )
+    if _affected_row_count(result) != 1:
+        raise LookupError(
+            f"Running scraper source status is missing for {source_name!r}"
+        )
+
+
+async def complete_source_failure(
+    connection: Connection,
+    source_name: str,
+    completed_at: datetime,
+    error: str,
+) -> None:
+    """Replace the latest result with one bounded failed attempt."""
+    result = await connection.execute(
+        """
+        UPDATE scraper_sources
+        SET
+            current_status = 'idle',
+            current_started_at = NULL,
+            current_batch_reference = NULL,
+            latest_run_status = 'failed',
+            latest_started_at = current_started_at,
+            latest_completed_at = $2,
+            latest_batch_reference = current_batch_reference,
+            latest_submitted_count = NULL,
+            latest_imported_count = NULL,
+            latest_rejected_count = NULL,
+            latest_property_batch_id = NULL,
+            latest_error = $3
+        WHERE source_name = $1
+          AND current_status = 'running'
+        """,
+        source_name,
+        completed_at,
+        error[:2000],
+    )
+    if _affected_row_count(result) != 1:
+        raise LookupError(
+            f"Running scraper source status is missing for {source_name!r}"
+        )
 
 
 @dataclass(slots=True)
@@ -256,7 +516,18 @@ class PostgresSourceStatusDatabase:
             raise LookupError(f"Scraper source status is missing for {source_name!r}")
         return current_status
 
-    async def claim_source_run(self, source_name: str) -> bool:
+    async def list_source_statuses(
+        self,
+        registered_source_names: Collection[str],
+    ) -> tuple[SourceStatusRecord, ...]:
+        """Read current/latest status for coded sources in registry order."""
+        async with self.pool.acquire() as connection:
+            return await read_registered_source_statuses(
+                connection,
+                registered_source_names,
+            )
+
+    async def claim_source_run(self, source_name: str) -> SourceRunClaim | None:
         """Atomically reserve an enabled, idle source for a full run."""
         async with self.pool.acquire() as connection:
             return await claim_source_run(connection, source_name)
@@ -276,25 +547,22 @@ class PostgresSourceStatusDatabase:
         self,
         source_name: str,
         completed_at: datetime,
+        *,
+        submitted_count: int,
+        imported_count: int,
+        rejected_count: int | None,
+        property_batch_id: int,
     ) -> None:
         """Record one successfully scraped and accepted source batch."""
-        result = await self.pool.execute(
-            """
-            UPDATE scraper_sources
-            SET
-                current_status = 'idle',
-                last_run_status = 'success',
-                last_run = $2,
-                error = NULL
-            WHERE source_name = $1
-              AND current_status = 'running'
-            """,
-            source_name,
-            completed_at,
-        )
-        if _affected_row_count(result) != 1:
-            raise LookupError(
-                f"Running scraper source status is missing for {source_name!r}"
+        async with self.pool.acquire() as connection:
+            await complete_source_success(
+                connection,
+                source_name,
+                completed_at,
+                submitted_count=submitted_count,
+                imported_count=imported_count,
+                rejected_count=rejected_count,
+                property_batch_id=property_batch_id,
             )
 
     async def complete_source_failure(
@@ -304,22 +572,10 @@ class PostgresSourceStatusDatabase:
         error: str,
     ) -> None:
         """Return failed work to idle with a bounded, caller-sanitized summary."""
-        result = await self.pool.execute(
-            """
-            UPDATE scraper_sources
-            SET
-                current_status = 'idle',
-                last_run_status = 'failed',
-                last_run = $2,
-                error = $3
-            WHERE source_name = $1
-              AND current_status = 'running'
-            """,
-            source_name,
-            completed_at,
-            error[:2000],
-        )
-        if _affected_row_count(result) != 1:
-            raise LookupError(
-                f"Running scraper source status is missing for {source_name!r}"
+        async with self.pool.acquire() as connection:
+            await complete_source_failure(
+                connection,
+                source_name,
+                completed_at,
+                error,
             )

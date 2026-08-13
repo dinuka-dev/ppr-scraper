@@ -33,7 +33,16 @@ application startup:
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f migrations/001_create_scraper_sources.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -f migrations/002_expand_scraper_attempt_status.sql
 ```
+
+For a database that already has `001_create_scraper_sources.sql`, apply only
+`002_expand_scraper_attempt_status.sql`. The operator migration preserves
+source rows, enabled values, and available completed-result data. It does not
+enable Rightmove. See
+[`docs/scraper-sources-schema.md`](docs/scraper-sources-schema.md) for migration
+preflight and operational details.
 
 Start one development server process:
 
@@ -63,26 +72,76 @@ failure. Inspection is fetch-only: it does not submit to PPR or change current
 or last-full-run source status. Numeric Rightmove listing IDs are accepted;
 listing URLs are not.
 
-Start one enabled, idle Rightmove run:
+Start one known, enabled, idle coded scraper with its existing fixed
+configuration:
 
 ```bash
 curl -X POST \
   -H "Authorization: Bearer $SCRAPER_API_TOKEN" \
-  http://127.0.0.1:8000/v1/scrapers/rightmove/run
+  http://127.0.0.1:8000/v1/scrapers/{source}/run
 ```
 
-An eligible run is atomically reserved and returns `202` with its unique
-`rightmove-`-prefixed batch reference before source work executes in process.
-Disabled or already-running sources return `409`. A successful source result is
-wrapped in one version-1 canonical batch, submitted to `PPR_INGESTION_URL` with
-`PPR_INGESTION_TOKEN`, and then recorded as idle and successful. PPR must return
-a 2xx JSON response containing `{"status":"accepted"}`; listing-level rejection
-details may accompany that acknowledgement without failing a batch that PPR
-accepted. Empty source results, source failures, non-2xx PPR responses, transport
+Replace `{source}` with a slug returned by `GET /v1/scrapers`, such as
+`rightmove`. An eligible run is atomically reserved and returns `202` with the
+source slug, timezone-aware start time, and unique source-prefixed batch
+reference before source work executes in process. Unknown coded-source paths
+return `404`; disabled or already-running sources return `409`, and neither
+response schedules work.
+
+`POST /v1/scrapers/rightmove/run` remains the documented Rightmove compatibility
+operation. It delegates to the same generic claim-and-start behavior and uses
+Rightmove's existing fixed search configuration; it accepts no per-run fields.
+
+A successful source result is wrapped in one version-1 canonical batch and
+submitted to `PPR_INGESTION_URL` with `PPR_INGESTION_TOKEN`. The source becomes
+successful only after PPR returns a 2xx JSON acknowledgement with
+`status: "accepted"`, the matching batch reference, a positive property-batch
+ID, a replay marker, and the counts required for that acknowledgement shape.
+This accepted and staged snapshot is the scrape completion boundary;
+normalization, geocoding, property-browser visibility, and matching eligibility
+continue independently.
+
+For a newly accepted batch, `submitted` is the number of canonical listings in
+the request, `imported` is PPR's `inserted_count`, and `rejected` is PPR's
+validation `rejected_count`. For a replay, `imported` is the acknowledged
+`property_count`; the rejection count remains null because the replay response
+does not restate the original validation outcome. Listing-level rejection
+details may accompany an accepted new-batch acknowledgement without failing the
+run. Empty source results, source failures, non-2xx PPR responses, transport
 failures, and malformed acknowledgements return the source to idle and record a
 short safe failure category. Whole runs and ingestion requests are attempted
 once without automatic retry. Run work is not durable and does not survive a
 service restart.
+
+The stored normal-run failure categories are `Source execution failed`,
+`Source scraper is not integrated`, `Source returned no usable canonical
+listings`, `PPR ingestion request failed`, and `PPR returned an invalid
+ingestion response`. A failure replaces the previous completed result, keeps
+the current attempt's timestamps and batch reference, and clears older success
+counts and property-batch identity. Detailed diagnostics remain only in
+batch-correlated service logs. After the source returns to idle, recovery is a
+deliberate new call to the ordinary per-source Run operation; the service does
+not expose a separate retry operation.
+
+List every coded scraper and its current/latest attempt:
+
+```bash
+curl \
+  -H "Authorization: Bearer $SCRAPER_API_TOKEN" \
+  http://127.0.0.1:8000/v1/scrapers
+```
+
+The response is ordered by the static source registry. Database-only rows are
+never returned. Each item contains `source`, human-readable `name`, `enabled`,
+and a nullable `latest_attempt`. A running attempt contains its persisted start
+time and source-prefixed batch reference and excludes any older completed
+outcome. Completed attempts use `success` or `failed`; a source that has never
+recorded an attempt returns `latest_attempt: null`.
+
+The PPR dashboard's protected Scraper Control Room consumes this operation from
+server-side code. Configure the dashboard with this service's base URL as
+`SCRAPER_SERVICE_URL` and the same inbound `SCRAPER_API_TOKEN`. These values are
+server-only dashboard settings and must never use a `NEXT_PUBLIC_` prefix.
 
 Start every enabled, idle coded source:
 
@@ -144,17 +203,25 @@ constructed by route code.
 
 ## Source status persistence
 
-`migrations/001_create_scraper_sources.sql` creates the service-owned
-`scraper_sources` table. Migrations are operator-applied; startup never creates
-or changes schema.
+`migrations/001_create_scraper_sources.sql` creates the original service-owned
+`scraper_sources` table. `migrations/002_expand_scraper_attempt_status.sql`
+expands it with one active and one latest-completed attempt projection. These
+migrations are operator-applied; startup never creates or changes schema.
 
-Before accepting requests, production startup connects to PostgreSQL, verifies
-that every required table column is queryable, resets stale `running` rows to
-`idle`, and inserts a disabled row for each missing coded source. Existing
-enabled state and last-run history are preserved. Database-only source rows are
-logged and ignored because only the static code registry can supply source
-implementations. PostgreSQL unavailability or a missing/incomplete table fails
-startup.
+Before accepting requests, production startup connects to PostgreSQL and
+verifies that every required table column is queryable. A persisted `running`
+attempt is recorded as the latest failed attempt with the safe error `Scrape
+interrupted by service restart.` Its original start time and batch reference
+are retained, reconciliation time becomes its completion time, prior success
+counts and property-batch identity are cleared, and its active fields return to
+`idle`. This records the interruption; it does not retry the scrape.
+
+Startup also inserts a disabled row for each missing coded source. Existing
+enabled values are preserved. Database-only source rows are not revived or
+exposed because only the static code registry can supply source
+implementations. PostgreSQL unavailability or a missing/incomplete operator
+migration fails startup. Reconciliation changes row values only; it never
+creates or alters schema.
 
 The default test command remains network-isolated. Run the PostgreSQL migration
 and reconciliation integration coverage explicitly against a database on which

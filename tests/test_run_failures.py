@@ -75,6 +75,7 @@ class RecordingDatabase:
     )
     failure_write_error: Exception | None = None
     failure_completions: list[tuple[datetime, str]] = field(default_factory=list)
+    success_outcome: dict[str, int | None] | None = None
 
     async def start(self, registered_source_names: tuple[str, ...]) -> None:
         assert registered_source_names == ("rightmove",)
@@ -100,8 +101,19 @@ class RecordingDatabase:
         self,
         source_name: str,
         completed_at: datetime,
+        *,
+        submitted_count: int,
+        imported_count: int,
+        rejected_count: int | None,
+        property_batch_id: int,
     ) -> None:
         assert source_name == "rightmove"
+        self.success_outcome = {
+            "submitted_count": submitted_count,
+            "imported_count": imported_count,
+            "rejected_count": rejected_count,
+            "property_batch_id": property_batch_id,
+        }
         self.source_row.update(
             current_status="idle",
             last_run_status="success",
@@ -193,6 +205,32 @@ def trigger_run(app) -> Response:
     return response
 
 
+def accepted_response(
+    request: Request,
+    *,
+    inserted_count: int | None = None,
+    rejected_count: int = 0,
+) -> Response:
+    body = json.loads(request.content)
+    submitted_count = len(body["listings"])
+    return Response(
+        202,
+        json={
+            "status": "accepted",
+            "batch_id": "101",
+            "batch_reference": body["batch_reference"],
+            "replayed": False,
+            "received_count": submitted_count,
+            "inserted_count": (
+                submitted_count - rejected_count
+                if inserted_count is None
+                else inserted_count
+            ),
+            "rejected_count": rejected_count,
+        },
+    )
+
+
 @pytest.mark.parametrize(
     "failure",
     [
@@ -273,25 +311,19 @@ def test_zero_listing_run_fails_without_sending_an_empty_batch() -> None:
 
 def test_usable_subset_and_partial_ppr_rejection_succeed() -> None:
     database = RecordingDatabase()
-    source = ScriptedSource(actions=[[canonical_listing()]])
+    source = ScriptedSource(
+        actions=[[canonical_listing("RM-usable"), canonical_listing("RM-rejected")]]
+    )
     submissions: list[dict[str, object]] = []
 
     def partially_accept(request: Request) -> Response:
         submissions.append(json.loads(request.content))
-        return Response(
-            202,
-            json={
-                "status": "accepted",
-                "accepted_listing_count": 1,
-                "listing_errors": [
-                    {
-                        "index": 1,
-                        "field": "listing_url",
-                        "message": "Listing URL is invalid.",
-                    }
-                ],
-            },
+        response = accepted_response(
+            request,
+            inserted_count=1,
+            rejected_count=1,
         )
+        return response
 
     trigger_run(
         run_app(
@@ -302,10 +334,16 @@ def test_usable_subset_and_partial_ppr_rejection_succeed() -> None:
     )
 
     assert len(submissions) == 1
-    assert len(submissions[0]["listings"]) == 1  # type: ignore[arg-type]
+    assert len(submissions[0]["listings"]) == 2  # type: ignore[arg-type]
     assert database.source_row["current_status"] == "idle"
     assert database.source_row["last_run_status"] == "success"
     assert database.source_row["error"] is None
+    assert database.success_outcome == {
+        "submitted_count": 2,
+        "imported_count": 1,
+        "rejected_count": 1,
+        "property_batch_id": 101,
+    }
 
 
 def ppr_failure_cases() -> list[tuple[str, Callable[[Request], Response], str]]:
@@ -397,8 +435,8 @@ def test_a_later_success_clears_error_after_preserving_it_while_running() -> Non
         database=database,
     )
 
-    def accept(_: Request) -> Response:
-        return Response(202, json={"status": "accepted"})
+    def accept(request: Request) -> Response:
+        return accepted_response(request)
 
     app = run_app(source=source.registered(), database=database, handler=accept)
     with TestClient(app) as client:

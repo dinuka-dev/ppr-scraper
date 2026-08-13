@@ -72,13 +72,22 @@ async def run_all_sources(
             detail="Scraper source status is unavailable",
         ) from None
 
-    started = [
-        StartedSource(
-            source=source_name,
-            batch_reference=f"{source_name}-{uuid4()}",
+    reserved_runs_by_source = {
+        run.source_name: run for run in reservation.reserved_runs
+    }
+    started = []
+    for source_name in reservation.reserved_source_names:
+        reserved_run = reserved_runs_by_source.get(source_name)
+        started.append(
+            StartedSource(
+                source=source_name,
+                batch_reference=(
+                    reserved_run.batch_reference
+                    if reserved_run is not None
+                    else f"{source_name}-{uuid4()}"
+                ),
+            )
         )
-        for source_name in reservation.reserved_source_names
-    ]
     skipped = [
         SkippedSource(source=item.source_name, reason=item.reason)
         for item in reservation.skipped_sources

@@ -1,14 +1,12 @@
 """Authenticated Rightmove run and fetch-only listing operations."""
 
 import logging
-from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
-from pydantic import BaseModel, ConfigDict
 
 from ppr_scraper.auth import require_scraper_api_token
 from ppr_scraper.contracts import CanonicalListing
-from ppr_scraper.orchestration import run_claimed_source
+from ppr_scraper.routers.scrapers import AcceptedSourceRun, claim_and_schedule_source
 from ppr_scraper.sources.errors import (
     SourceListingNotFoundError,
     SourceNotIntegratedError,
@@ -23,15 +21,6 @@ router = APIRouter(
 )
 
 
-class AcceptedSourceRun(BaseModel):
-    """Correlation details for an accepted in-process source run."""
-
-    model_config = ConfigDict(frozen=True)
-
-    source: str
-    batch_reference: str
-
-
 @router.post(
     "/run",
     response_model=AcceptedSourceRun,
@@ -42,46 +31,11 @@ async def run_rightmove(
     background_tasks: BackgroundTasks,
     request: Request,
 ) -> AcceptedSourceRun:
-    """Atomically claim Rightmove and schedule one complete source run."""
-    dependencies = request.app.state.dependencies
-    database = dependencies.database
-    ingestion_client = dependencies.ingestion_client
-    if database is None or ingestion_client is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Scraper run dependencies are unavailable",
-        )
-
-    try:
-        claimed = await database.claim_source_run("rightmove")
-    except Exception:
-        logger.exception("Could not claim Rightmove source run")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Scraper source status is unavailable",
-        ) from None
-
-    if not claimed:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Rightmove is disabled or already running",
-        )
-
-    batch_reference = f"rightmove-{uuid4()}"
-    logger.info(
-        "Source run claimed [batch_reference=%s source=rightmove]",
-        batch_reference,
-    )
-    background_tasks.add_task(
-        run_claimed_source,
-        source=dependencies.sources["rightmove"],
-        database=database,
-        ingestion_client=ingestion_client,
-        batch_reference=batch_reference,
-    )
-    return AcceptedSourceRun(
-        source="rightmove",
-        batch_reference=batch_reference,
+    """Retain the Rightmove operation as an alias of generic start behavior."""
+    return await claim_and_schedule_source(
+        source_name="rightmove",
+        background_tasks=background_tasks,
+        request=request,
     )
 
 

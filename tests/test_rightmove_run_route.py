@@ -98,6 +98,7 @@ class RecordingRunDatabase:
     claim_error: Exception | None = None
     claim_calls: list[str] = field(default_factory=list)
     completed_at: datetime | None = None
+    completion_outcome: dict[str, int | None] | None = None
     completion_monotonic: float | None = None
     started_with: list[tuple[str, ...]] = field(default_factory=list)
 
@@ -126,10 +127,21 @@ class RecordingRunDatabase:
         self,
         source_name: str,
         completed_at: datetime,
+        *,
+        submitted_count: int,
+        imported_count: int,
+        rejected_count: int | None,
+        property_batch_id: int,
     ) -> None:
         assert source_name == "rightmove"
         assert isinstance(completed_at, datetime)
         self.completed_at = completed_at
+        self.completion_outcome = {
+            "submitted_count": submitted_count,
+            "imported_count": imported_count,
+            "rejected_count": rejected_count,
+            "property_batch_id": property_batch_id,
+        }
         self.completion_monotonic = monotonic()
         self.source_row.update(
             current_status="idle",
@@ -181,14 +193,26 @@ def run_app(
     captured_requests: list[CapturedRequest],
 ):
     def accept_batch(request: Request) -> Response:
+        body = json.loads(request.content)
         captured_requests.append(
             CapturedRequest(
                 request=request,
-                body=json.loads(request.content),
+                body=body,
                 submitted_at=monotonic(),
             )
         )
-        return Response(202, json={"status": "accepted"})
+        return Response(
+            202,
+            json={
+                "status": "accepted",
+                "batch_id": "101",
+                "batch_reference": body["batch_reference"],
+                "replayed": False,
+                "received_count": len(body["listings"]),
+                "inserted_count": len(body["listings"]),
+                "rejected_count": 0,
+            },
+        )
 
     ingestion_client = HttpPprIngestionClient(
         endpoint_url="https://ppr.invalid/v1/property-batches",
@@ -248,6 +272,7 @@ def test_successful_run_claims_submits_once_and_records_success(
     assert response.status_code == 202
     accepted = response.json()
     assert accepted["source"] == "rightmove"
+    assert datetime.fromisoformat(accepted["started_at"].replace("Z", "+00:00")).tzinfo
     assert accepted["batch_reference"].startswith("rightmove-")
 
     assert database.claim_calls == ["rightmove"]
@@ -277,6 +302,12 @@ def test_successful_run_claims_submits_once_and_records_success(
     assert database.source_row["last_run_status"] == "success"
     assert database.source_row["last_run"] == database.completed_at
     assert database.source_row["error"] is None
+    assert database.completion_outcome == {
+        "submitted_count": 2,
+        "imported_count": 2,
+        "rejected_count": 0,
+        "property_batch_id": 101,
+    }
     assert database.completed_at is not None
     assert database.completed_at.tzinfo is not None
     assert database.completion_monotonic is not None

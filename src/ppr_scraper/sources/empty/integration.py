@@ -40,4 +40,3 @@ async def fetch_listing(listing_id: str) -> CanonicalListing:
         SourceNotIntegratedError: The existing scraper is not connected yet.
     """
     raise SourceNotIntegratedError("The Rightmove scraper is not integrated")
-

@@ -10,6 +10,7 @@ RIGHTMOVE_SOURCE: Final = RegisteredSource(
     slug="rightmove",
     scrape_all=rightmove.scrape_all,
     fetch_listing=rightmove.fetch_listing,
+    name="Rightmove",
 )
 
 SOURCE_REGISTRY: Final = MappingProxyType({RIGHTMOVE_SOURCE.slug: RIGHTMOVE_SOURCE})
