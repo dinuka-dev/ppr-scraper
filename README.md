@@ -128,8 +128,8 @@ ignored by Git. Deployment platforms should inject the values directly.
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL connection URL for the existing PPR database. |
 | `SCRAPER_API_TOKEN` | Inbound static bearer token for protected scraper API operations. It is not used by `/health`. |
-| `PPR_INGESTION_URL` | Full URL of PPR's versioned canonical property-ingestion endpoint. |
-| `PPR_INGESTION_TOKEN` | Outbound bearer credential sent to PPR. Keep it distinct from `SCRAPER_API_TOKEN`. |
+| `PPR_INGESTION_URL` | Full URL of PPR's `POST /api/properties/ingestion` operation. |
+| `PPR_INGESTION_TOKEN` | Outbound bearer credential shared with the PPR receiver. Keep it distinct from `SCRAPER_API_TOKEN` and PPR dashboard sessions. |
 
 The service validates this contract when the application factory runs and
 fails to start if a required value is missing or a URL is invalid. Secret
