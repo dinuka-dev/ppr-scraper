@@ -15,12 +15,19 @@ import pytest
 from ppr_scraper.database import (
     RESTART_INTERRUPTION_ERROR,
     PostgresSourceStatusDatabase,
+    ScheduledOccurrenceRecord,
+    SkippedSourceReservation,
+    claim_due_daily_occurrence,
     claim_source_run,
     complete_source_failure,
     complete_source_success,
+    read_daily_schedule,
     read_registered_source_statuses,
     reconcile_source_status,
+    record_scheduled_occurrence,
     reserve_eligible_sources,
+    update_daily_schedule,
+    verify_daily_schedule_schema,
 )
 
 BASE_MIGRATION_PATH = (
@@ -33,6 +40,258 @@ EXPANSION_MIGRATION_PATH = (
     / "migrations"
     / "002_expand_scraper_attempt_status.sql"
 )
+ORIGIN_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "003_add_scraper_attempt_origin.sql"
+)
+SCHEDULE_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[1] / "migrations" / "004_create_daily_schedule.sql"
+)
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_daily_schedule_migration_creates_one_safe_default() -> None:
+    async with isolated_postgres_schema() as connection:
+        await connection.execute(SCHEDULE_MIGRATION_PATH.read_text())
+
+        columns = {
+            row["column_name"]: row
+            for row in await connection.fetch(
+                """
+                SELECT column_name, data_type, is_nullable
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'scraper_daily_schedule'
+                """
+            )
+        }
+        assert columns["daily_time"]["data_type"] == "time without time zone"
+        assert columns["next_run_at"]["data_type"] == "timestamp with time zone"
+        assert columns["updated_at"]["data_type"] == "timestamp with time zone"
+        assert columns["latest_occurrence_scheduled_at"]["is_nullable"] == "YES"
+        assert columns["latest_skipped_sources"]["data_type"] == "jsonb"
+
+        schedule = await read_daily_schedule(connection)
+        assert schedule.enabled is False
+        assert schedule.daily_time == "02:00"
+        assert schedule.timezone == "Europe/London"
+        assert schedule.next_run_at is None
+        assert schedule.updated_at.tzinfo is not None
+        assert schedule.latest_occurrence is None
+
+        with pytest.raises(asyncpg.CheckViolationError):
+            await connection.execute(
+                "INSERT INTO scraper_daily_schedule (schedule_id) VALUES (2)"
+            )
+        with pytest.raises(asyncpg.UniqueViolationError):
+            await connection.execute(
+                "INSERT INTO scraper_daily_schedule (schedule_id) VALUES (1)"
+            )
+        with pytest.raises(asyncpg.CheckViolationError):
+            await connection.execute(
+                """
+                UPDATE scraper_daily_schedule
+                SET timezone_name = 'UTC'
+                WHERE schedule_id = 1
+                """
+            )
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_daily_schedule_update_replaces_only_configuration_fields() -> None:
+    async with isolated_postgres_schema() as connection:
+        await connection.execute(SCHEDULE_MIGRATION_PATH.read_text())
+        scheduled_at = datetime(2026, 8, 13, 1, 0, tzinfo=UTC)
+        triggered_at = datetime(2026, 8, 13, 1, 0, 5, tzinfo=UTC)
+        await connection.execute(
+            """
+            UPDATE scraper_daily_schedule
+            SET
+                latest_occurrence_scheduled_at = $1,
+                latest_occurrence_triggered_at = $2,
+                latest_occurrence_outcome = 'started',
+                latest_started_sources = ARRAY['rightmove']
+            WHERE schedule_id = 1
+            """,
+            scheduled_at,
+            triggered_at,
+        )
+        updated_at = datetime(2026, 8, 14, 7, 30, tzinfo=UTC)
+        next_run_at = datetime(2026, 8, 14, 8, 15, tzinfo=UTC)
+
+        saved = await update_daily_schedule(
+            connection,
+            enabled=True,
+            daily_time="09:15",
+            next_run_at=next_run_at,
+            updated_at=updated_at,
+        )
+
+        assert saved.enabled is True
+        assert saved.daily_time == "09:15"
+        assert saved.next_run_at == next_run_at
+        assert saved.updated_at == updated_at
+        assert saved.latest_occurrence is not None
+        assert saved.latest_occurrence.scheduled_at == scheduled_at
+        assert saved.latest_occurrence.triggered_at == triggered_at
+        assert saved.latest_occurrence.started_source_names == ("rightmove",)
+        with pytest.raises(asyncpg.CheckViolationError):
+            await connection.execute(
+                """
+                UPDATE scraper_daily_schedule
+                SET daily_time = TIME '02:00:30'
+                WHERE schedule_id = 1
+                """
+            )
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_due_occurrence_claim_has_one_winner_and_advances() -> None:
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    async with isolated_postgres_schema() as first_connection:
+        await first_connection.execute(SCHEDULE_MIGRATION_PATH.read_text())
+        due_at = datetime(2026, 8, 14, 1, 0, tzinfo=UTC)
+        checked_at = datetime(2026, 8, 14, 1, 0, 12, tzinfo=UTC)
+        following_run_at = datetime(2026, 8, 15, 1, 0, tzinfo=UTC)
+        await first_connection.execute(
+            """
+            UPDATE scraper_daily_schedule
+            SET enabled = TRUE, next_run_at = $1
+            WHERE schedule_id = 1
+            """,
+            due_at,
+        )
+
+        assert database_url is not None
+        schema_name = await first_connection.fetchval("SELECT current_schema()")
+        second_connection = await asyncpg.connect(database_url)
+        await second_connection.execute(f'SET search_path TO "{schema_name}"')
+        try:
+            claims = await asyncio.gather(
+                claim_due_daily_occurrence(
+                    first_connection,
+                    expected_run_at=due_at,
+                    next_run_at=following_run_at,
+                    checked_at=checked_at,
+                ),
+                claim_due_daily_occurrence(
+                    second_connection,
+                    expected_run_at=due_at,
+                    next_run_at=following_run_at,
+                    checked_at=checked_at,
+                ),
+            )
+        finally:
+            await second_connection.close()
+
+        assert sorted(claims) == [False, True]
+        schedule = await read_daily_schedule(first_connection)
+        assert schedule.next_run_at == following_run_at
+        assert schedule.latest_occurrence is None
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_latest_occurrence_summary_is_replaced_as_one_projection() -> None:
+    async with isolated_postgres_schema() as connection:
+        await connection.execute(SCHEDULE_MIGRATION_PATH.read_text())
+        first_occurrence = ScheduledOccurrenceRecord(
+            scheduled_at=datetime(2026, 8, 13, 1, 0, tzinfo=UTC),
+            triggered_at=datetime(2026, 8, 13, 1, 0, 8, tzinfo=UTC),
+            outcome="started",
+            started_source_names=("rightmove",),
+            skipped_sources=(SkippedSourceReservation("zoopla", "disabled"),),
+            missed_reason=None,
+        )
+        await record_scheduled_occurrence(connection, first_occurrence)
+        latest_occurrence = ScheduledOccurrenceRecord(
+            scheduled_at=datetime(2026, 8, 14, 1, 0, tzinfo=UTC),
+            triggered_at=datetime(2026, 8, 14, 1, 0, 12, tzinfo=UTC),
+            outcome="no_eligible",
+            started_source_names=(),
+            skipped_sources=(SkippedSourceReservation("rightmove", "already_running"),),
+            missed_reason=None,
+        )
+
+        saved = await record_scheduled_occurrence(connection, latest_occurrence)
+
+        assert saved.latest_occurrence == latest_occurrence
+        row = await connection.fetchrow(
+            "SELECT * FROM scraper_daily_schedule WHERE schedule_id = 1"
+        )
+        assert row is not None
+        assert row["latest_occurrence_outcome"] == "no_eligible"
+        assert row["latest_started_sources"] == []
+        assert row["latest_missed_reason"] is None
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_missed_occurrence_replaces_prior_summary_safely() -> None:
+    async with isolated_postgres_schema() as connection:
+        await connection.execute(SCHEDULE_MIGRATION_PATH.read_text())
+        await record_scheduled_occurrence(
+            connection,
+            ScheduledOccurrenceRecord(
+                scheduled_at=datetime(2026, 8, 13, 1, 0, tzinfo=UTC),
+                triggered_at=datetime(2026, 8, 13, 1, 0, 8, tzinfo=UTC),
+                outcome="started",
+                started_source_names=("rightmove",),
+                skipped_sources=(),
+                missed_reason=None,
+            ),
+        )
+        missed = ScheduledOccurrenceRecord(
+            scheduled_at=datetime(2026, 8, 14, 1, 0, tzinfo=UTC),
+            triggered_at=None,
+            outcome="missed",
+            started_source_names=(),
+            skipped_sources=(),
+            missed_reason="service_unavailable",
+        )
+
+        saved = await record_scheduled_occurrence(connection, missed)
+
+        assert saved.latest_occurrence == missed
+        row = await connection.fetchrow(
+            "SELECT * FROM scraper_daily_schedule WHERE schedule_id = 1"
+        )
+        assert row is not None
+        assert row["latest_occurrence_triggered_at"] is None
+        assert row["latest_started_sources"] == []
+        assert row["latest_skipped_sources"] == []
+        assert row["latest_missed_reason"] == "service_unavailable"
+        with pytest.raises(asyncpg.CheckViolationError):
+            await connection.execute(
+                """
+                UPDATE scraper_daily_schedule
+                SET latest_missed_reason = 'private database diagnostics'
+                WHERE schedule_id = 1
+                """
+            )
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_schedule_verification_fails_when_migration_is_missing() -> None:
+    async with isolated_postgres_schema() as connection:
+        with pytest.raises(asyncpg.UndefinedTableError):
+            await verify_daily_schedule_schema(connection)
+
+
+@pytest.mark.integration
+@pytest.mark.anyio
+async def test_schedule_verification_fails_when_singleton_row_is_missing() -> None:
+    async with isolated_postgres_schema() as connection:
+        await connection.execute(SCHEDULE_MIGRATION_PATH.read_text())
+        await connection.execute("DELETE FROM scraper_daily_schedule")
+
+        with pytest.raises(RuntimeError, match="schedule row is missing"):
+            await verify_daily_schedule_schema(connection)
 
 
 @pytest.mark.anyio
@@ -82,6 +341,7 @@ async def apply_expanded_schema(connection: asyncpg.Connection) -> None:
     )
     await connection.execute(BASE_MIGRATION_PATH.read_text())
     await connection.execute(EXPANSION_MIGRATION_PATH.read_text())
+    await connection.execute(ORIGIN_MIGRATION_PATH.read_text())
 
 
 @pytest.mark.integration
@@ -126,6 +386,47 @@ async def test_migration_enforces_source_status_contract() -> None:
             completed_at,
         )
         await connection.execute(EXPANSION_MIGRATION_PATH.read_text())
+        active_started_at = datetime(2026, 8, 11, 2, 0, tzinfo=UTC)
+        await connection.execute(
+            """
+            INSERT INTO scraper_sources (
+                source_name,
+                current_status,
+                current_started_at,
+                current_batch_reference,
+                enabled
+            )
+            VALUES ('active-source', 'running', $1, 'active-source-existing', TRUE)
+            """,
+            active_started_at,
+        )
+        property_batch_id = await connection.fetchval(
+            "INSERT INTO properties_batches DEFAULT VALUES RETURNING id"
+        )
+        await connection.execute(
+            """
+            INSERT INTO scraper_sources (
+                source_name,
+                latest_run_status,
+                latest_started_at,
+                latest_completed_at,
+                latest_batch_reference,
+                latest_submitted_count,
+                latest_imported_count,
+                latest_rejected_count,
+                latest_property_batch_id,
+                enabled
+            )
+            VALUES (
+                'completed-source', 'success', $1, $2, 'completed-existing',
+                12, 10, 2, $3, FALSE
+            )
+            """,
+            active_started_at,
+            completed_at,
+            property_batch_id,
+        )
+        await connection.execute(ORIGIN_MIGRATION_PATH.read_text())
 
         columns = {
             row["column_name"]: row
@@ -143,6 +444,7 @@ async def test_migration_enforces_source_status_contract() -> None:
             "current_status",
             "current_started_at",
             "current_batch_reference",
+            "current_attempt_origin",
             "latest_run_status",
             "latest_started_at",
             "latest_completed_at",
@@ -152,6 +454,7 @@ async def test_migration_enforces_source_status_contract() -> None:
             "latest_rejected_count",
             "latest_property_batch_id",
             "latest_error",
+            "latest_attempt_origin",
             "enabled",
         }
         assert columns["current_started_at"]["data_type"] == (
@@ -188,7 +491,32 @@ async def test_migration_enforces_source_status_contract() -> None:
         assert row["latest_run_status"] == "failed"
         assert row["latest_completed_at"] == completed_at
         assert row["latest_error"] == "previous safe error"
+        assert row["latest_attempt_origin"] == "manual"
         assert row["enabled"] is True
+
+        active_row = await connection.fetchrow(
+            "SELECT * FROM scraper_sources WHERE source_name = 'active-source'"
+        )
+        assert active_row is not None
+        assert active_row["current_status"] == "running"
+        assert active_row["current_started_at"] == active_started_at
+        assert active_row["current_batch_reference"] == "active-source-existing"
+        assert active_row["current_attempt_origin"] == "manual"
+
+        completed_row = await connection.fetchrow(
+            "SELECT * FROM scraper_sources WHERE source_name = 'completed-source'"
+        )
+        assert completed_row is not None
+        assert completed_row["enabled"] is False
+        assert completed_row["latest_run_status"] == "success"
+        assert completed_row["latest_started_at"] == active_started_at
+        assert completed_row["latest_completed_at"] == completed_at
+        assert completed_row["latest_batch_reference"] == "completed-existing"
+        assert completed_row["latest_submitted_count"] == 12
+        assert completed_row["latest_imported_count"] == 10
+        assert completed_row["latest_rejected_count"] == 2
+        assert completed_row["latest_property_batch_id"] == property_batch_id
+        assert completed_row["latest_attempt_origin"] == "manual"
 
         with pytest.raises(asyncpg.UniqueViolationError):
             await connection.execute(
@@ -218,6 +546,22 @@ async def test_migration_enforces_source_status_contract() -> None:
         with pytest.raises(asyncpg.CheckViolationError):
             await connection.execute(
                 """
+                UPDATE scraper_sources
+                SET current_attempt_origin = 'automatic'
+                WHERE source_name = 'active-source'
+                """
+            )
+        with pytest.raises(asyncpg.CheckViolationError):
+            await connection.execute(
+                """
+                UPDATE scraper_sources
+                SET latest_attempt_origin = 'automatic'
+                WHERE source_name = 'rightmove'
+                """
+            )
+        with pytest.raises(asyncpg.CheckViolationError):
+            await connection.execute(
+                """
                 INSERT INTO scraper_sources (
                     source_name,
                     latest_submitted_count
@@ -226,7 +570,7 @@ async def test_migration_enforces_source_status_contract() -> None:
                 """
             )
 
-        property_batch_id = await connection.fetchval(
+        delete_test_property_batch_id = await connection.fetchval(
             "INSERT INTO properties_batches DEFAULT VALUES RETURNING id"
         )
         await connection.execute(
@@ -235,10 +579,11 @@ async def test_migration_enforces_source_status_contract() -> None:
             SET latest_property_batch_id = $1
             WHERE source_name = 'rightmove'
             """,
-            property_batch_id,
+            delete_test_property_batch_id,
         )
         await connection.execute(
-            "DELETE FROM properties_batches WHERE id = $1", property_batch_id
+            "DELETE FROM properties_batches WHERE id = $1",
+            delete_test_property_batch_id,
         )
         after_delete = await connection.fetchrow(
             "SELECT * FROM scraper_sources WHERE source_name = 'rightmove'"
@@ -266,12 +611,14 @@ async def test_reconciliation_preserves_history_and_ignores_obsolete_sources(
                 current_status,
                 current_started_at,
                 current_batch_reference,
+                current_attempt_origin,
                 latest_run_status,
                 latest_completed_at,
                 latest_error,
+                latest_attempt_origin,
                 enabled
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             """,
             [
                 (
@@ -279,9 +626,11 @@ async def test_reconciliation_preserves_history_and_ignores_obsolete_sources(
                     "running",
                     active_started_at,
                     "rightmove-active",
+                    "scheduled",
                     "success",
                     previous_completed_at,
                     None,
+                    "manual",
                     True,
                 ),
                 (
@@ -289,9 +638,11 @@ async def test_reconciliation_preserves_history_and_ignores_obsolete_sources(
                     "idle",
                     None,
                     None,
+                    None,
                     "success",
                     previous_completed_at,
                     None,
+                    "manual",
                     False,
                 ),
                 (
@@ -299,9 +650,11 @@ async def test_reconciliation_preserves_history_and_ignores_obsolete_sources(
                     "running",
                     active_started_at,
                     "obsolete-active",
+                    "manual",
                     "success",
                     previous_completed_at,
                     None,
+                    "manual",
                     True,
                 ),
             ],
@@ -348,6 +701,7 @@ async def test_reconciliation_preserves_history_and_ignores_obsolete_sources(
         assert rightmove["enabled"] is True
         assert rightmove["current_started_at"] is None
         assert rightmove["current_batch_reference"] is None
+        assert rightmove["current_attempt_origin"] is None
         assert rightmove["latest_run_status"] == "failed"
         assert rightmove["latest_started_at"] == active_started_at
         assert (
@@ -361,6 +715,7 @@ async def test_reconciliation_preserves_history_and_ignores_obsolete_sources(
         assert rightmove["latest_rejected_count"] is None
         assert rightmove["latest_property_batch_id"] is None
         assert rightmove["latest_error"] == RESTART_INTERRUPTION_ERROR
+        assert rightmove["latest_attempt_origin"] == "scheduled"
 
         statuses = await read_registered_source_statuses(
             connection,
@@ -377,6 +732,7 @@ async def test_reconciliation_preserves_history_and_ignores_obsolete_sources(
         assert interrupted_attempt.rejected_count is None
         assert interrupted_attempt.property_batch_id is None
         assert interrupted_attempt.error == RESTART_INTERRUPTION_ERROR
+        assert interrupted_attempt.origin == "scheduled"
 
         disabled = rows["disabled-coded"]
         assert disabled["current_status"] == "idle"
@@ -454,25 +810,39 @@ async def test_run_all_atomically_reserves_only_eligible_coded_sources() -> None
                 current_status,
                 current_started_at,
                 current_batch_reference,
+                current_attempt_origin,
                 latest_run_status,
                 latest_completed_at,
                 latest_error,
+                latest_attempt_origin,
                 enabled
             )
-            VALUES ($1, $2, $3, $4, 'failed', $5, 'previous safe error', $6)
+            VALUES (
+                $1, $2, $3, $4, $5,
+                'failed', $6, 'previous safe error', 'manual', $7
+            )
             """,
             [
-                ("alpha", "idle", None, None, completed_at, True),
-                ("bravo", "idle", None, None, completed_at, True),
-                ("disabled", "idle", None, None, completed_at, False),
-                ("busy", "running", completed_at, "busy-active", completed_at, True),
-                ("obsolete", "idle", None, None, completed_at, True),
+                ("alpha", "idle", None, None, None, completed_at, True),
+                ("bravo", "idle", None, None, None, completed_at, True),
+                ("disabled", "idle", None, None, None, completed_at, False),
+                (
+                    "busy",
+                    "running",
+                    completed_at,
+                    "busy-active",
+                    "manual",
+                    completed_at,
+                    True,
+                ),
+                ("obsolete", "idle", None, None, None, completed_at, True),
             ],
         )
 
         result = await reserve_eligible_sources(
             connection,
             ("bravo", "alpha", "disabled", "busy", "missing"),
+            "scheduled",
         )
 
         assert result.reserved_source_names == ("bravo", "alpha")
@@ -509,6 +879,8 @@ async def test_run_all_atomically_reserves_only_eligible_coded_sources() -> None
                 == reserved_run.batch_reference
             )
             assert reserved_run.batch_reference.startswith(f"{source_name}-")
+            assert reserved_run.origin == "scheduled"
+            assert rows[source_name]["current_attempt_origin"] == "scheduled"
             assert rows[source_name]["latest_run_status"] == "failed"
             assert rows[source_name]["latest_completed_at"] == completed_at
             assert rows[source_name]["latest_error"] == "previous safe error"
@@ -531,9 +903,12 @@ async def test_atomic_claim_allows_only_one_nearly_simultaneous_request() -> Non
                 enabled,
                 latest_run_status,
                 latest_completed_at,
-                latest_error
+                latest_error,
+                latest_attempt_origin
             )
-            VALUES ('rightmove', TRUE, 'failed', $1, 'previous safe error')
+            VALUES (
+                'rightmove', TRUE, 'failed', $1, 'previous safe error', 'manual'
+            )
             """,
             completed_at,
         )
@@ -555,6 +930,7 @@ async def test_atomic_claim_allows_only_one_nearly_simultaneous_request() -> Non
         assert winner.source_name == "rightmove"
         assert winner.started_at.tzinfo is not None
         assert winner.batch_reference.startswith("rightmove-")
+        assert winner.origin == "manual"
         row = await first_connection.fetchrow(
             "SELECT * FROM scraper_sources WHERE source_name = 'rightmove'"
         )
@@ -563,6 +939,7 @@ async def test_atomic_claim_allows_only_one_nearly_simultaneous_request() -> Non
         assert row["enabled"] is True
         assert row["current_started_at"] == winner.started_at
         assert row["current_batch_reference"] == winner.batch_reference
+        assert row["current_attempt_origin"] == "manual"
         assert row["latest_run_status"] == "failed"
         assert row["latest_completed_at"] == completed_at
         assert row["latest_error"] == "previous safe error"
@@ -582,13 +959,15 @@ async def test_status_projection_uses_active_attempt_and_registry_order() -> Non
                 current_status,
                 current_started_at,
                 current_batch_reference,
+                current_attempt_origin,
                 latest_run_status,
                 latest_completed_at,
                 latest_batch_reference,
                 latest_error,
+                latest_attempt_origin,
                 enabled
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             """,
             [
                 (
@@ -596,15 +975,19 @@ async def test_status_projection_uses_active_attempt_and_registry_order() -> Non
                     "running",
                     started_at,
                     "running-coded-active",
+                    "scheduled",
                     "failed",
                     completed_at,
                     "running-coded-old",
                     "old safe error",
+                    "manual",
                     True,
                 ),
                 (
                     "idle-coded",
                     "idle",
+                    None,
+                    None,
                     None,
                     None,
                     None,
@@ -618,10 +1001,12 @@ async def test_status_projection_uses_active_attempt_and_registry_order() -> Non
                     "idle",
                     None,
                     None,
+                    None,
                     "failed",
                     completed_at,
                     "database-only-old",
                     "safe error",
+                    "manual",
                     True,
                 ),
             ],
@@ -645,6 +1030,7 @@ async def test_status_projection_uses_active_attempt_and_registry_order() -> Non
         assert running.batch_reference == "running-coded-active"
         assert running.completed_at is None
         assert running.error is None
+        assert running.origin == "scheduled"
 
 
 @pytest.mark.integration
@@ -664,9 +1050,11 @@ async def test_success_completion_retains_outcome_after_batch_deletion() -> None
                 current_status,
                 current_started_at,
                 current_batch_reference,
+                current_attempt_origin,
                 latest_run_status,
                 latest_completed_at,
                 latest_error,
+                latest_attempt_origin,
                 enabled
             )
             VALUES (
@@ -674,9 +1062,11 @@ async def test_success_completion_retains_outcome_after_batch_deletion() -> None
                 'running',
                 $1,
                 'rightmove-accepted',
+                'scheduled',
                 'failed',
                 $1,
                 'previous safe error',
+                'manual',
                 TRUE
             )
             """,
@@ -700,6 +1090,7 @@ async def test_success_completion_retains_outcome_after_batch_deletion() -> None
         assert completed["current_status"] == "idle"
         assert completed["current_started_at"] is None
         assert completed["current_batch_reference"] is None
+        assert completed["current_attempt_origin"] is None
         assert completed["latest_run_status"] == "success"
         assert completed["latest_started_at"] == started_at
         assert completed["latest_completed_at"] == completed_at
@@ -709,6 +1100,7 @@ async def test_success_completion_retains_outcome_after_batch_deletion() -> None
         assert completed["latest_rejected_count"] == 2
         assert completed["latest_property_batch_id"] == property_batch_id
         assert completed["latest_error"] is None
+        assert completed["latest_attempt_origin"] == "scheduled"
 
         await connection.execute(
             "DELETE FROM properties_batches WHERE id = $1",
@@ -747,6 +1139,7 @@ async def test_failure_completion_replaces_success_and_allows_a_new_claim() -> N
                 current_status,
                 current_started_at,
                 current_batch_reference,
+                current_attempt_origin,
                 latest_run_status,
                 latest_started_at,
                 latest_completed_at,
@@ -756,6 +1149,7 @@ async def test_failure_completion_replaces_success_and_allows_a_new_claim() -> N
                 latest_rejected_count,
                 latest_property_batch_id,
                 latest_error,
+                latest_attempt_origin,
                 enabled
             )
             VALUES (
@@ -763,6 +1157,7 @@ async def test_failure_completion_replaces_success_and_allows_a_new_claim() -> N
                 'running',
                 $1,
                 'rightmove-failed-attempt',
+                'scheduled',
                 'success',
                 $2,
                 $2,
@@ -772,6 +1167,7 @@ async def test_failure_completion_replaces_success_and_allows_a_new_claim() -> N
                 2,
                 $3,
                 NULL,
+                'manual',
                 TRUE
             )
             """,
@@ -794,6 +1190,7 @@ async def test_failure_completion_replaces_success_and_allows_a_new_claim() -> N
         assert row["current_status"] == "idle"
         assert row["current_started_at"] is None
         assert row["current_batch_reference"] is None
+        assert row["current_attempt_origin"] is None
         assert row["latest_run_status"] == "failed"
         assert row["latest_started_at"] == current_started_at
         assert row["latest_completed_at"] == completed_at
@@ -803,6 +1200,7 @@ async def test_failure_completion_replaces_success_and_allows_a_new_claim() -> N
         assert row["latest_rejected_count"] is None
         assert row["latest_property_batch_id"] is None
         assert row["latest_error"] == "PPR ingestion request failed"
+        assert row["latest_attempt_origin"] == "scheduled"
 
         statuses = await read_registered_source_statuses(connection, ("rightmove",))
         failed_attempt = statuses[0].latest_attempt
@@ -816,6 +1214,7 @@ async def test_failure_completion_replaces_success_and_allows_a_new_claim() -> N
         assert failed_attempt.rejected_count is None
         assert failed_attempt.property_batch_id is None
         assert failed_attempt.error == "PPR ingestion request failed"
+        assert failed_attempt.origin == "scheduled"
 
         next_claim = await claim_source_run(connection, "rightmove")
         assert next_claim is not None

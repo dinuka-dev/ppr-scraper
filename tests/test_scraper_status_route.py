@@ -90,6 +90,7 @@ def test_list_returns_only_coded_sources_in_registry_order() -> None:
                     rejected_count=None,
                     property_batch_id=None,
                     error="safe database-only error",
+                    origin="manual",
                 ),
             ),
             SourceStatusRecord("bravo", True, None),
@@ -141,6 +142,7 @@ def test_running_attempt_contains_no_previous_completed_result() -> None:
                     rejected_count=None,
                     property_batch_id=None,
                     error=None,
+                    origin="scheduled",
                 ),
             ),
         )
@@ -156,6 +158,7 @@ def test_running_attempt_contains_no_previous_completed_result() -> None:
     assert response.status_code == 200
     assert response.json()[0]["latest_attempt"] == {
         "status": "running",
+        "origin": "scheduled",
         "started_at": "2026-08-13T03:15:00Z",
         "completed_at": None,
         "batch_reference": "rightmove-active",
@@ -183,6 +186,7 @@ def test_completed_attempt_serializes_retained_outcome_fields() -> None:
                     rejected_count=2,
                     property_batch_id=84,
                     error=None,
+                    origin="manual",
                 ),
             ),
         )
@@ -198,6 +202,7 @@ def test_completed_attempt_serializes_retained_outcome_fields() -> None:
     assert response.status_code == 200
     assert response.json()[0]["latest_attempt"] == {
         "status": "success",
+        "origin": "manual",
         "started_at": "2026-08-13T02:00:00Z",
         "completed_at": "2026-08-13T02:05:00Z",
         "batch_reference": "rightmove-completed",
@@ -225,6 +230,7 @@ def test_interrupted_attempt_serializes_only_safe_failure_and_correlation() -> N
                     rejected_count=None,
                     property_batch_id=None,
                     error="Scrape interrupted by service restart.",
+                    origin="scheduled",
                 ),
             ),
         )
@@ -240,6 +246,7 @@ def test_interrupted_attempt_serializes_only_safe_failure_and_correlation() -> N
     assert response.status_code == 200
     assert response.json()[0]["latest_attempt"] == {
         "status": "failed",
+        "origin": "scheduled",
         "started_at": "2026-08-13T04:00:00Z",
         "completed_at": "2026-08-13T04:05:00Z",
         "batch_reference": "rightmove-interrupted-attempt",

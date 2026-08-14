@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -13,10 +14,12 @@ from ppr_scraper.app import ApplicationDependencies, create_app
 from ppr_scraper.config import Settings
 from ppr_scraper.contracts import CanonicalListing, IngestionBatchV1
 from ppr_scraper.database import (
+    AttemptOrigin,
     SkippedSourceReservation,
     SourceReservationResult,
 )
 from ppr_scraper.ingestion import PprIngestionAcceptance
+from ppr_scraper.orchestration import reserve_and_schedule_all_sources
 from ppr_scraper.sources import RegisteredSource
 
 RUN_ALL_PATH = "/v1/scrapers/run-all"
@@ -76,6 +79,7 @@ class RecordingRunAllDatabase:
     rows: dict[str, dict[str, object]]
     reservation_error: Exception | None = None
     reserve_calls: list[tuple[str, ...]] = field(default_factory=list)
+    reservation_origins: list[AttemptOrigin] = field(default_factory=list)
     claim_calls: list[str] = field(default_factory=list)
     completion_order: list[str] = field(default_factory=list)
     started_with: list[tuple[str, ...]] = field(default_factory=list)
@@ -100,8 +104,10 @@ class RecordingRunAllDatabase:
     async def reserve_eligible_sources(
         self,
         registered_source_names: tuple[str, ...],
+        attempt_origin: AttemptOrigin = "manual",
     ) -> SourceReservationResult:
         self.reserve_calls.append(registered_source_names)
+        self.reservation_origins.append(attempt_origin)
         if self.reservation_error is not None:
             raise self.reservation_error
 
@@ -299,6 +305,7 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
             ("disabled", None, None),
             ("busy", None, None),
             ("bravo", None, None),
+            ("missing", None, None),
         ],
     )
 
@@ -311,6 +318,7 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
     assert body["skipped"] == [
         {"source": "disabled", "reason": "disabled"},
         {"source": "busy", "reason": "already_running"},
+        {"source": "missing", "reason": "missing_status"},
         {"source": "obsolete", "reason": "not_registered"},
     ]
     references = {item["source"]: item["batch_reference"] for item in body["started"]}
@@ -327,10 +335,12 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
     assert sources["alpha"].competing_claim_results == [False]
     assert sources["disabled"].calls == 0
     assert sources["busy"].calls == 0
+    assert sources["missing"].calls == 0
     assert sources["alpha"].observed_rows[0]["alpha"]["current_status"] == "running"
     assert sources["alpha"].observed_rows[0]["bravo"]["current_status"] == "running"
 
     assert database.completion_order == ["alpha", "bravo"]
+    assert database.reservation_origins == ["manual"]
     assert database.rows["alpha"]["last_run_status"] == "success"
     assert database.rows["bravo"]["last_run_status"] == "success"
     assert database.rows["disabled"]["current_status"] == "idle"
@@ -383,6 +393,65 @@ def test_run_all_continues_after_one_reserved_source_fails() -> None:
     assert database.rows["bravo"]["last_run_status"] == "success"
     assert len(ingestion_client.submissions) == 1
     assert ingestion_client.submissions[0].listings[0].source == "bravo"
+
+
+def test_shared_run_all_operation_can_reserve_scheduled_attempts() -> None:
+    database = RecordingRunAllDatabase(rows={"alpha": source_row("alpha")})
+    source = ScriptedSource(
+        slug="alpha",
+        database=database,
+        response_sent=Event(),
+        execution_events=[],
+    )
+
+    async def reserve_operation():
+        scheduled_executions = []
+        result = await reserve_and_schedule_all_sources(
+            sources={"alpha": source.registered()},
+            database=database,
+            ingestion_client=RecordingIngestionClient(),
+            schedule_execution=scheduled_executions.append,
+            attempt_origin="scheduled",
+        )
+        await scheduled_executions[0]()
+        return result
+
+    result = asyncio.run(reserve_operation())
+
+    assert [item.source_name for item in result.started_sources] == ["alpha"]
+    assert database.reservation_origins == ["scheduled"]
+
+
+def test_shared_run_all_operation_can_run_without_http() -> None:
+    database = RecordingRunAllDatabase(rows={"alpha": source_row("alpha")})
+    ingestion_client = RecordingIngestionClient()
+    response_sent = Event()
+    response_sent.set()
+    source = ScriptedSource(
+        slug="alpha",
+        database=database,
+        response_sent=response_sent,
+        execution_events=[],
+    )
+
+    async def run_operation():
+        scheduled_executions = []
+        result = await reserve_and_schedule_all_sources(
+            sources={"alpha": source.registered()},
+            database=database,
+            ingestion_client=ingestion_client,
+            schedule_execution=scheduled_executions.append,
+        )
+        await scheduled_executions[0]()
+        return result
+
+    result = asyncio.run(run_operation())
+
+    assert [item.source_name for item in result.started_sources] == ["alpha"]
+    assert result.skipped_sources == ()
+    assert source.calls == 1
+    assert database.completion_order == ["alpha"]
+    assert len(ingestion_client.submissions) == 1
 
 
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong-token"}])

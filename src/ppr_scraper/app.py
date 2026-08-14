@@ -1,20 +1,31 @@
-from collections.abc import Mapping
+import asyncio
+from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Protocol
 
 from fastapi import FastAPI
 
 from ppr_scraper.config import Settings
 from ppr_scraper.database import (
+    AttemptOrigin,
+    DailyScheduleRecord,
     PostgresSourceStatusDatabase,
+    ScheduledOccurrenceRecord,
     SourceReservationResult,
     SourceRunClaim,
     SourceStatusRecord,
 )
 from ppr_scraper.ingestion import HttpPprIngestionClient, PprIngestionClient
-from ppr_scraper.routers import health, rightmove, run_all, scrapers
+from ppr_scraper.routers import health, rightmove, run_all, schedule, scrapers
+from ppr_scraper.scheduling import (
+    DailyScheduleCheck,
+    SchedulerWait,
+    check_daily_schedule_once,
+    run_daily_scheduler,
+    wait_for_scheduler_stop,
+)
 from ppr_scraper.sources import SOURCE_REGISTRY, RegisteredSource
 
 
@@ -32,6 +43,30 @@ class DatabaseLifecycle(Protocol):
         registered_source_names: tuple[str, ...],
     ) -> tuple[SourceStatusRecord, ...]: ...
 
+    async def get_daily_schedule(self) -> DailyScheduleRecord: ...
+
+    async def update_daily_schedule(
+        self,
+        *,
+        enabled: bool,
+        daily_time: str,
+        next_run_at: datetime | None,
+        updated_at: datetime,
+    ) -> DailyScheduleRecord: ...
+
+    async def claim_due_daily_occurrence(
+        self,
+        *,
+        expected_run_at: datetime,
+        next_run_at: datetime,
+        checked_at: datetime,
+    ) -> bool: ...
+
+    async def record_scheduled_occurrence(
+        self,
+        occurrence: ScheduledOccurrenceRecord,
+    ) -> DailyScheduleRecord: ...
+
     async def claim_source_run(
         self,
         source_name: str,
@@ -40,6 +75,7 @@ class DatabaseLifecycle(Protocol):
     async def reserve_eligible_sources(
         self,
         registered_source_names: tuple[str, ...],
+        attempt_origin: AttemptOrigin = "manual",
     ) -> SourceReservationResult: ...
 
     async def complete_source_success(
@@ -71,6 +107,9 @@ class ApplicationDependencies:
     )
     database: DatabaseLifecycle | None = None
     ingestion_client: PprIngestionClient | None = None
+    now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    schedule_check: DailyScheduleCheck = check_daily_schedule_once
+    scheduler_wait: SchedulerWait = wait_for_scheduler_stop
 
 
 def build_dependencies() -> ApplicationDependencies:
@@ -94,17 +133,44 @@ def create_app(*, dependencies: ApplicationDependencies | None = None) -> FastAP
     async def lifespan(_: FastAPI):
         database = resolved_dependencies.database
         ingestion_client = resolved_dependencies.ingestion_client
+        scheduler_stop: asyncio.Event | None = None
+        scheduler_task: asyncio.Task[None] | None = None
         if database is not None:
             await database.start(tuple(resolved_dependencies.sources))
+        if database is not None and ingestion_client is not None:
+            scheduler_stop = asyncio.Event()
+
+            async def check_schedule(schedule_execution):
+                return await resolved_dependencies.schedule_check(
+                    checked_at=resolved_dependencies.now(),
+                    sources=resolved_dependencies.sources,
+                    database=database,
+                    ingestion_client=ingestion_client,
+                    schedule_execution=schedule_execution,
+                )
+
+            scheduler_task = asyncio.create_task(
+                run_daily_scheduler(
+                    check_schedule=check_schedule,
+                    stop_requested=scheduler_stop,
+                    wait_for_stop=resolved_dependencies.scheduler_wait,
+                ),
+                name="daily-scraper-scheduler",
+            )
         try:
             yield
         finally:
             try:
-                if ingestion_client is not None:
-                    await ingestion_client.close()
+                if scheduler_stop is not None and scheduler_task is not None:
+                    scheduler_stop.set()
+                    await scheduler_task
             finally:
-                if database is not None:
-                    await database.close()
+                try:
+                    if ingestion_client is not None:
+                        await ingestion_client.close()
+                finally:
+                    if database is not None:
+                        await database.close()
 
     app = FastAPI(
         title="PPR Scraper",
@@ -122,4 +188,5 @@ def create_app(*, dependencies: ApplicationDependencies | None = None) -> FastAP
     app.include_router(rightmove.router)
     app.include_router(scrapers.router)
     app.include_router(run_all.router)
+    app.include_router(schedule.router)
     return app

@@ -23,6 +23,7 @@ class LatestAttempt(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     status: Literal["running", "success", "failed"]
+    origin: Literal["manual", "scheduled"]
     started_at: AwareDatetime | None
     completed_at: AwareDatetime | None
     batch_reference: str | None

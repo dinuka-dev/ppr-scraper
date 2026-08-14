@@ -5,8 +5,11 @@ process liveness, configuration/application seams, a Python mirror of PPR's
 version-1 canonical ingestion contract, a static source registry, persistent
 source operational status, an authenticated full-run trigger, and fetch-only
 Rightmove listing inspection. It can also reserve and run every eligible coded
-source sequentially. Completed Rightmove results are adapted to the canonical
-contract and submitted to PPR.
+source sequentially. The service owns one disabled-by-default UK-local daily
+schedule that authenticated clients can inspect and enable. A scheduler loop in
+the service process evaluates that schedule approximately once per minute.
+Completed Rightmove results are adapted to the canonical contract and submitted
+to PPR.
 
 ## Requirements
 
@@ -35,12 +38,17 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f migrations/001_create_scraper_sources.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
   -f migrations/002_expand_scraper_attempt_status.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -f migrations/003_add_scraper_attempt_origin.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -f migrations/004_create_daily_schedule.sql
 ```
 
-For a database that already has `001_create_scraper_sources.sql`, apply only
-`002_expand_scraper_attempt_status.sql`. The operator migration preserves
-source rows, enabled values, and available completed-result data. It does not
-enable Rightmove. See
+For a database that already has migrations `001` through `003`, apply only
+`004_create_daily_schedule.sql`. It creates the one global schedule disabled at
+`02:00` with no next run or latest occurrence, so applying the migration cannot
+start scraper work. The operator migrations do not enable Rightmove or the
+daily schedule. See
 [`docs/scraper-sources-schema.md`](docs/scraper-sources-schema.md) for migration
 preflight and operational details.
 
@@ -136,7 +144,70 @@ never returned. Each item contains `source`, human-readable `name`, `enabled`,
 and a nullable `latest_attempt`. A running attempt contains its persisted start
 time and source-prefixed batch reference and excludes any older completed
 outcome. Completed attempts use `success` or `failed`; a source that has never
-recorded an attempt returns `latest_attempt: null`.
+recorded an attempt returns `latest_attempt: null`. Every returned attempt also
+has an `origin`: `manual` for per-source Run and externally requested run-all
+operations, or `scheduled` only for the in-process daily scheduler.
+
+Read the authoritative global daily schedule:
+
+```bash
+curl \
+  -H "Authorization: Bearer $SCRAPER_API_TOKEN" \
+  http://127.0.0.1:8000/v1/schedule
+```
+
+`GET /v1/schedule` returns the persisted enabled state, zero-padded daily time,
+fixed `Europe/London` timezone, nullable next-run timestamp, configuration
+update timestamp, and nullable latest occurrence. A newly migrated schedule is
+disabled at `02:00`, so `next_run_at` and `latest_occurrence` are null. All
+returned timestamps are timezone-aware. This read operation never starts or
+reserves scraper work.
+
+Update the schedule explicitly:
+
+```bash
+curl -X PUT \
+  -H "Authorization: Bearer $SCRAPER_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"enabled":true,"daily_time":"02:00"}' \
+  http://127.0.0.1:8000/v1/schedule
+```
+
+`PUT /v1/schedule` accepts exactly `enabled` and a zero-padded minute-precision
+`daily_time`. Enabling or changing the time stores the next strictly future UK
+occurrence: a later time is eligible today and a passed time begins tomorrow.
+Disabling retains the saved time and latest occurrence while clearing the next
+run. The response is the complete authoritative saved projection. Updates are
+last-save-wins and never reserve sources, invoke run-all, retry work, or alter
+an active source attempt.
+
+The schedule checker accepts work only during the intended UK-local scheduled
+minute. A later check consumes the occurrence as `missed`, advances directly to
+the next future daily time, and never runs catch-up work. After several missed
+days, only the most recent intended occurrence is retained. Missing spring
+clock-change times are recorded as missed; repeated autumn times use the first
+occurrence and the once-per-UK-date claim prevents a second start. Ordinary BST
+and GMT dates keep the configured wall-clock hour and minute.
+
+Missed summaries expose only `service_unavailable`, `clock_change`, or
+`reservation_failed`. These are fixed operational categories, never exception
+text or upstream diagnostics. A missed summary has no trigger time, started
+sources, or skipped sources. If source reservation fails after an occurrence is
+claimed, that date is consumed with `reservation_failed` and is not retried.
+
+The scheduler starts only after PostgreSQL startup has verified the required
+schema and singleton schedule and reconciled interrupted source attempts. It
+checks once immediately and then approximately every 60 seconds. Disabled and
+future schedules remain inert. Due schedules call the shared run-all operation
+directly in process; the service does not call its own HTTP endpoint and needs
+no self-service URL, bearer token, cron service, queue, broker, or scheduling
+package.
+
+Shutdown first stops and awaits the scheduler and its scheduled source task,
+then closes the ingestion client and PostgreSQL pool. Source execution is
+non-durable: if the process exits or is forcibly terminated during a scrape,
+the next successful startup reconciles the retained running attempt as
+interrupted and does not retry it.
 
 The PPR dashboard's protected Scraper Control Room consumes this operation from
 server-side code. Configure the dashboard with this service's base URL as
@@ -205,23 +276,31 @@ constructed by route code.
 
 `migrations/001_create_scraper_sources.sql` creates the original service-owned
 `scraper_sources` table. `migrations/002_expand_scraper_attempt_status.sql`
-expands it with one active and one latest-completed attempt projection. These
-migrations are operator-applied; startup never creates or changes schema.
+expands it with one active and one latest-completed attempt projection.
+`migrations/003_add_scraper_attempt_origin.sql` adds the constrained attempt
+origins and backfills existing attempts as manual.
+`migrations/004_create_daily_schedule.sql` creates the singleton schedule and
+its one nullable latest-occurrence projection. These migrations are
+operator-applied; startup never creates or changes schema.
 
-Before accepting requests, production startup connects to PostgreSQL and
-verifies that every required table column is queryable. A persisted `running`
+Before accepting requests, production startup connects to PostgreSQL and first
+verifies that the required schedule table, singleton row, fixed timezone, and
+projection columns are readable. It then verifies the source table while
+reconciling registered sources. A persisted `running`
 attempt is recorded as the latest failed attempt with the safe error `Scrape
 interrupted by service restart.` Its original start time and batch reference
-are retained, reconciliation time becomes its completion time, prior success
-counts and property-batch identity are cleared, and its active fields return to
-`idle`. This records the interruption; it does not retry the scrape.
+and its manual or scheduled origin are retained, reconciliation time becomes
+its completion time, prior success counts and property-batch identity are
+cleared, and its active fields return to `idle`. This records the interruption;
+it does not retry the scrape.
 
 Startup also inserts a disabled row for each missing coded source. Existing
 enabled values are preserved. Database-only source rows are not revived or
 exposed because only the static code registry can supply source
-implementations. PostgreSQL unavailability or a missing/incomplete operator
-migration fails startup. Reconciliation changes row values only; it never
-creates or alters schema.
+implementations. PostgreSQL unavailability, a missing schedule row, or a
+missing/incomplete operator migration fails startup visibly. Deploy and
+successfully apply schema migrations before starting the application process.
+Reconciliation changes row values only; it never creates or alters schema.
 
 The default test command remains network-isolated. Run the PostgreSQL migration
 and reconciliation integration coverage explicitly against a database on which
@@ -291,11 +370,18 @@ The image starts this production command:
 uvicorn ppr_scraper.app:create_app --factory --host 0.0.0.0 --port 8000
 ```
 
-Deploy **exactly one replica with one application worker**. Do not add Uvicorn's
-`--workers` option, do not use a multiprocess process manager, and do not scale
-the container beyond one replica. This version will use in-process background
-work and startup reconciliation, so multiple processes or replicas could claim
-the same source work independently.
+Apply every pending scraper migration successfully before deploying application
+code. Startup verifies the schema and singleton schedule and refuses to serve
+when migration `004` or another required projection is absent; it never applies
+or repairs schema itself.
+
+Deploy **one continuously running process, exactly one replica, and one
+application worker**. Do not add Uvicorn's `--workers` option, use a multiprocess
+process manager, scale the container beyond one replica, or deploy the service
+on an on-demand/serverless runtime. The daily loop and accepted source work are
+in-process and non-durable. The database occurrence claim is atomic, but
+multi-process or multi-replica scheduling is outside this deployment contract
+and must not be inferred as supported.
 
 Configure deployment liveness against unauthenticated `GET /health`. Liveness
 only confirms that the API process can respond; it deliberately does not test

@@ -1,14 +1,13 @@
 """Authenticated run-all operation for registered scraper sources."""
 
 import logging
-from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict
 
 from ppr_scraper.auth import require_scraper_api_token
 from ppr_scraper.database import SkipReason
-from ppr_scraper.orchestration import run_claimed_sources_sequentially
+from ppr_scraper.orchestration import reserve_and_schedule_all_sources
 
 logger = logging.getLogger(__name__)
 
@@ -62,9 +61,14 @@ async def run_all_sources(
             detail="Scraper run dependencies are unavailable",
         )
 
-    registered_source_names = tuple(dependencies.sources)
     try:
-        reservation = await database.reserve_eligible_sources(registered_source_names)
+        result = await reserve_and_schedule_all_sources(
+            sources=dependencies.sources,
+            database=database,
+            ingestion_client=ingestion_client,
+            schedule_execution=background_tasks.add_task,
+            attempt_origin="manual",
+        )
     except Exception:
         logger.exception("Could not reserve scraper sources for run-all")
         raise HTTPException(
@@ -72,25 +76,16 @@ async def run_all_sources(
             detail="Scraper source status is unavailable",
         ) from None
 
-    reserved_runs_by_source = {
-        run.source_name: run for run in reservation.reserved_runs
-    }
-    started = []
-    for source_name in reservation.reserved_source_names:
-        reserved_run = reserved_runs_by_source.get(source_name)
-        started.append(
-            StartedSource(
-                source=source_name,
-                batch_reference=(
-                    reserved_run.batch_reference
-                    if reserved_run is not None
-                    else f"{source_name}-{uuid4()}"
-                ),
-            )
+    started = [
+        StartedSource(
+            source=item.source_name,
+            batch_reference=item.batch_reference,
         )
+        for item in result.started_sources
+    ]
     skipped = [
         SkippedSource(source=item.source_name, reason=item.reason)
-        for item in reservation.skipped_sources
+        for item in result.skipped_sources
     ]
 
     for item in started:
@@ -98,17 +93,6 @@ async def run_all_sources(
             "Source run reserved by run-all [batch_reference=%s source=%s]",
             item.batch_reference,
             item.source,
-        )
-
-    if started:
-        background_tasks.add_task(
-            run_claimed_sources_sequentially,
-            claimed_sources=tuple(
-                (dependencies.sources[item.source], item.batch_reference)
-                for item in started
-            ),
-            database=database,
-            ingestion_client=ingestion_client,
         )
 
     return AcceptedRunAll(started=started, skipped=skipped)

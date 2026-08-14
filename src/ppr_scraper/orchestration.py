@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
+from uuid import uuid4
 
 from ppr_scraper.contracts import INGESTION_CONTRACT_VERSION, IngestionBatchV1
+from ppr_scraper.database import (
+    AttemptOrigin,
+    SkippedSourceReservation,
+    SourceReservationResult,
+)
 from ppr_scraper.ingestion import (
     InvalidPprIngestionResponseError,
     PprIngestionClient,
@@ -48,6 +55,85 @@ class RunStatusDatabase(Protocol):
         completed_at: datetime,
         error: str,
     ) -> None: ...
+
+
+class RunAllDatabase(RunStatusDatabase, Protocol):
+    """Reservation and completion writes needed by an in-process run-all."""
+
+    async def reserve_eligible_sources(
+        self,
+        registered_source_names: Collection[str],
+        attempt_origin: AttemptOrigin = "manual",
+    ) -> SourceReservationResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class StartedSourceRun:
+    """Correlation details for one source reserved by run-all."""
+
+    source_name: str
+    batch_reference: str
+
+
+@dataclass(frozen=True, slots=True)
+class RunAllResult:
+    """Transport-neutral acceptance result for one run-all operation."""
+
+    started_sources: tuple[StartedSourceRun, ...]
+    skipped_sources: tuple[SkippedSourceReservation, ...]
+
+
+RunAllExecution = Callable[[], Awaitable[None]]
+ScheduleRunAllExecution = Callable[[RunAllExecution], None]
+
+
+async def reserve_and_schedule_all_sources(
+    *,
+    sources: Mapping[str, RegisteredSource],
+    database: RunAllDatabase,
+    ingestion_client: PprIngestionClient,
+    schedule_execution: ScheduleRunAllExecution,
+    attempt_origin: AttemptOrigin = "manual",
+) -> RunAllResult:
+    """Reserve eligible coded sources and schedule their sequential execution."""
+    reservation = await database.reserve_eligible_sources(
+        tuple(sources),
+        attempt_origin,
+    )
+    reserved_runs_by_source = {
+        run.source_name: run for run in reservation.reserved_runs
+    }
+    started_sources = tuple(
+        StartedSourceRun(
+            source_name=source_name,
+            batch_reference=(
+                reserved_run.batch_reference
+                if (reserved_run := reserved_runs_by_source.get(source_name))
+                is not None
+                else f"{source_name}-{uuid4()}"
+            ),
+        )
+        for source_name in reservation.reserved_source_names
+    )
+
+    if started_sources:
+
+        async def execute_reserved_sources() -> None:
+            await run_claimed_sources_sequentially(
+                claimed_sources=tuple(
+                    (sources[item.source_name], item.batch_reference)
+                    for item in started_sources
+                ),
+                database=database,
+                ingestion_client=ingestion_client,
+            )
+
+        schedule_execution(execute_reserved_sources)
+
+    return RunAllResult(
+        started_sources=started_sources,
+        skipped_sources=reservation.skipped_sources,
+    )
 
 
 async def run_claimed_source(
