@@ -28,9 +28,11 @@ class LatestAttempt(BaseModel):
     completed_at: AwareDatetime | None
     batch_reference: str | None
     submitted_count: int | None
-    imported_count: int | None
+    inserted_count: int | None
+    updated_count: int | None
+    unchanged_count: int | None
     rejected_count: int | None
-    property_batch_id: int | None
+    ingestion_run_id: int | None
     error: str | None
 
 

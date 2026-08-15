@@ -84,9 +84,11 @@ class DatabaseLifecycle(Protocol):
         completed_at: datetime,
         *,
         submitted_count: int,
-        imported_count: int,
-        rejected_count: int | None,
-        property_batch_id: int,
+        inserted_count: int,
+        updated_count: int,
+        unchanged_count: int,
+        rejected_count: int,
+        ingestion_run_id: int,
     ) -> None: ...
 
     async def complete_source_failure(

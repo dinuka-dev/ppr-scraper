@@ -103,16 +103,20 @@ class RecordingDatabase:
         completed_at: datetime,
         *,
         submitted_count: int,
-        imported_count: int,
-        rejected_count: int | None,
-        property_batch_id: int,
+        inserted_count: int,
+        updated_count: int,
+        unchanged_count: int,
+        rejected_count: int,
+        ingestion_run_id: int,
     ) -> None:
         assert source_name == "rightmove"
         self.success_outcome = {
             "submitted_count": submitted_count,
-            "imported_count": imported_count,
+            "inserted_count": inserted_count,
+            "updated_count": updated_count,
+            "unchanged_count": unchanged_count,
             "rejected_count": rejected_count,
-            "property_batch_id": property_batch_id,
+            "ingestion_run_id": ingestion_run_id,
         }
         self.source_row.update(
             current_status="idle",
@@ -213,19 +217,22 @@ def accepted_response(
 ) -> Response:
     body = json.loads(request.content)
     submitted_count = len(body["listings"])
+    resolved_inserted_count = (
+        submitted_count - rejected_count if inserted_count is None else inserted_count
+    )
     return Response(
         202,
         json={
             "status": "accepted",
-            "batch_id": "101",
+            "ingestion_run_id": "101",
             "batch_reference": body["batch_reference"],
             "replayed": False,
             "received_count": submitted_count,
-            "inserted_count": (
-                submitted_count - rejected_count
-                if inserted_count is None
-                else inserted_count
-            ),
+            "inserted_count": resolved_inserted_count,
+            "updated_count": 0,
+            "unchanged_count": submitted_count
+            - rejected_count
+            - resolved_inserted_count,
             "rejected_count": rejected_count,
         },
     )
@@ -340,9 +347,11 @@ def test_usable_subset_and_partial_ppr_rejection_succeed() -> None:
     assert database.source_row["error"] is None
     assert database.success_outcome == {
         "submitted_count": 2,
-        "imported_count": 1,
+        "inserted_count": 1,
+        "updated_count": 0,
+        "unchanged_count": 0,
         "rejected_count": 1,
-        "property_batch_id": 101,
+        "ingestion_run_id": 101,
     }
 
 

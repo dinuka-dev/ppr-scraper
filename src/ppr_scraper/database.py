@@ -72,9 +72,11 @@ class SourceAttemptRecord:
     completed_at: datetime | None
     batch_reference: str | None
     submitted_count: int | None
-    imported_count: int | None
+    inserted_count: int | None
+    updated_count: int | None
+    unchanged_count: int | None
     rejected_count: int | None
-    property_batch_id: int | None
+    ingestion_run_id: int | None
     error: str | None
     origin: AttemptOrigin
 
@@ -363,9 +365,11 @@ async def reconcile_source_status(
                 latest_completed_at,
                 latest_batch_reference,
                 latest_submitted_count,
-                latest_imported_count,
+                latest_inserted_count,
+                latest_updated_count,
+                latest_unchanged_count,
                 latest_rejected_count,
-                latest_property_batch_id,
+                latest_ingestion_run_id,
                 latest_error,
                 latest_attempt_origin,
                 enabled
@@ -387,9 +391,11 @@ async def reconcile_source_status(
                 latest_completed_at = $1,
                 latest_batch_reference = current_batch_reference,
                 latest_submitted_count = NULL,
-                latest_imported_count = NULL,
+                latest_inserted_count = NULL,
+                latest_updated_count = NULL,
+                latest_unchanged_count = NULL,
                 latest_rejected_count = NULL,
-                latest_property_batch_id = NULL,
+                latest_ingestion_run_id = NULL,
                 latest_error = $2,
                 latest_attempt_origin = current_attempt_origin
             WHERE current_status = 'running'
@@ -499,9 +505,11 @@ async def read_registered_source_statuses(
             latest_completed_at,
             latest_batch_reference,
             latest_submitted_count,
-            latest_imported_count,
+            latest_inserted_count,
+            latest_updated_count,
+            latest_unchanged_count,
             latest_rejected_count,
-            latest_property_batch_id,
+            latest_ingestion_run_id,
             latest_error,
             latest_attempt_origin,
             enabled
@@ -529,9 +537,11 @@ def _source_status_record(row: Mapping[str, object]) -> SourceStatusRecord:
             completed_at=None,
             batch_reference=cast(str | None, row["current_batch_reference"]),
             submitted_count=None,
-            imported_count=None,
+            inserted_count=None,
+            updated_count=None,
+            unchanged_count=None,
             rejected_count=None,
-            property_batch_id=None,
+            ingestion_run_id=None,
             error=None,
             origin=cast(AttemptOrigin, row["current_attempt_origin"]),
         )
@@ -542,9 +552,11 @@ def _source_status_record(row: Mapping[str, object]) -> SourceStatusRecord:
             completed_at=cast(datetime | None, row["latest_completed_at"]),
             batch_reference=cast(str | None, row["latest_batch_reference"]),
             submitted_count=None,
-            imported_count=None,
+            inserted_count=None,
+            updated_count=None,
+            unchanged_count=None,
             rejected_count=None,
-            property_batch_id=None,
+            ingestion_run_id=None,
             error=cast(str | None, row["latest_error"]),
             origin=cast(AttemptOrigin, row["latest_attempt_origin"]),
         )
@@ -555,9 +567,11 @@ def _source_status_record(row: Mapping[str, object]) -> SourceStatusRecord:
             completed_at=cast(datetime | None, row["latest_completed_at"]),
             batch_reference=cast(str | None, row["latest_batch_reference"]),
             submitted_count=cast(int | None, row["latest_submitted_count"]),
-            imported_count=cast(int | None, row["latest_imported_count"]),
+            inserted_count=cast(int | None, row["latest_inserted_count"]),
+            updated_count=cast(int | None, row["latest_updated_count"]),
+            unchanged_count=cast(int | None, row["latest_unchanged_count"]),
             rejected_count=cast(int | None, row["latest_rejected_count"]),
-            property_batch_id=cast(int | None, row["latest_property_batch_id"]),
+            ingestion_run_id=cast(int | None, row["latest_ingestion_run_id"]),
             error=None,
             origin=cast(AttemptOrigin, row["latest_attempt_origin"]),
         )
@@ -656,9 +670,11 @@ async def complete_source_success(
     completed_at: datetime,
     *,
     submitted_count: int,
-    imported_count: int,
-    rejected_count: int | None,
-    property_batch_id: int,
+    inserted_count: int,
+    updated_count: int,
+    unchanged_count: int,
+    rejected_count: int,
+    ingestion_run_id: int,
 ) -> None:
     """Replace the latest result with one accepted PPR ingestion outcome."""
     result = await connection.execute(
@@ -674,9 +690,11 @@ async def complete_source_success(
             latest_completed_at = $2,
             latest_batch_reference = current_batch_reference,
             latest_submitted_count = $3,
-            latest_imported_count = $4,
-            latest_rejected_count = $5,
-            latest_property_batch_id = $6,
+            latest_inserted_count = $4,
+            latest_updated_count = $5,
+            latest_unchanged_count = $6,
+            latest_rejected_count = $7,
+            latest_ingestion_run_id = $8,
             latest_error = NULL,
             latest_attempt_origin = current_attempt_origin
         WHERE source_name = $1
@@ -685,9 +703,11 @@ async def complete_source_success(
         source_name,
         completed_at,
         submitted_count,
-        imported_count,
+        inserted_count,
+        updated_count,
+        unchanged_count,
         rejected_count,
-        property_batch_id,
+        ingestion_run_id,
     )
     if _affected_row_count(result) != 1:
         raise LookupError(
@@ -715,9 +735,11 @@ async def complete_source_failure(
             latest_completed_at = $2,
             latest_batch_reference = current_batch_reference,
             latest_submitted_count = NULL,
-            latest_imported_count = NULL,
+            latest_inserted_count = NULL,
+            latest_updated_count = NULL,
+            latest_unchanged_count = NULL,
             latest_rejected_count = NULL,
-            latest_property_batch_id = NULL,
+            latest_ingestion_run_id = NULL,
             latest_error = $3,
             latest_attempt_origin = current_attempt_origin
         WHERE source_name = $1
@@ -879,20 +901,24 @@ class PostgresSourceStatusDatabase:
         completed_at: datetime,
         *,
         submitted_count: int,
-        imported_count: int,
-        rejected_count: int | None,
-        property_batch_id: int,
+        inserted_count: int,
+        updated_count: int,
+        unchanged_count: int,
+        rejected_count: int,
+        ingestion_run_id: int,
     ) -> None:
-        """Record one successfully scraped and accepted source batch."""
+        """Record one successfully scraped and accepted ingestion run."""
         async with self.pool.acquire() as connection:
             await complete_source_success(
                 connection,
                 source_name,
                 completed_at,
                 submitted_count=submitted_count,
-                imported_count=imported_count,
+                inserted_count=inserted_count,
+                updated_count=updated_count,
+                unchanged_count=unchanged_count,
                 rejected_count=rejected_count,
-                property_batch_id=property_batch_id,
+                ingestion_run_id=ingestion_run_id,
             )
 
     async def complete_source_failure(

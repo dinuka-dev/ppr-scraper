@@ -5,61 +5,6 @@ source. The static source registry remains authoritative for which rows can be
 listed or executed. This table retains only an active attempt and the latest
 completed result; it is not a run-history or scheduling table.
 
-## Operator migrations
-
-New databases apply all migrations in order:
-
-```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -f migrations/001_create_scraper_sources.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -f migrations/002_expand_scraper_attempt_status.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -f migrations/003_add_scraper_attempt_origin.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -f migrations/004_create_daily_schedule.sql
-```
-
-Databases that already have migrations `001` through `003` apply only migration
-`004`. Before applying pending migrations, confirm that
-`public.properties_batches(id)` exists and take the deployment's normal
-database backup. Stop the single scraper service worker while migrations run,
-then start it only after `psql` succeeds.
-
-Migration `002` preserves every source row, its `enabled` value, and the
-available legacy latest status, completion time, and safe error. The legacy
-schema did not retain start time or batch reference, so those fields remain
-null for migrated completed results. Legacy rows marked `running` are returned
-to `idle` because their missing correlation details cannot satisfy the new
-active-attempt contract. The migration never enables a source and creates no
-run-history table.
-
-Migration `003` adds constrained active and latest attempt origins. It
-classifies every attempt that predates scheduling as `manual`, because those
-attempts could only have come from an explicit per-source or run-all API call.
-It preserves source enablement, timestamps, statuses, counts, errors, batch
-references, and property-batch links.
-
-Migration `004` creates one `scraper_daily_schedule` row. It initializes
-automatic scraping as disabled at `02:00` under the fixed `Europe/London`
-contract. The initial next run and latest occurrence are null. Applying the
-migration therefore records configuration only and cannot start work. Its
-singleton key and check constraint prevent a second schedule row.
-
-Application startup reads every required schedule projection column and
-requires exactly one valid singleton row before source reconciliation. It fails
-if migration `004` is absent or incomplete. Startup may reconcile source row
-values but never creates or alters schema. Apply the migration before deploying
-application code that requires it.
-
-The required rollout order is: stop the existing single service process, back
-up and migrate the database through `004`, confirm every `psql` command
-succeeded, deploy the application code, and then start one service process.
-Startup verifies the schedule schema and singleton before reconciling source
-rows. The in-process scheduler starts only after both steps succeed, so a failed
-verification or reconciliation refuses application startup without starting
-automatic work.
-
 ## Global daily schedule
 
 The scraper service owns exactly one global schedule. It is not a per-source
@@ -198,48 +143,52 @@ coded rows are inserted with the schema's disabled default.
 | `latest_completed_at` | `timestamptz`, nullable | Completion time of the latest completed attempt. |
 | `latest_batch_reference` | `text`, nullable | Correlation reference for the latest completed attempt. |
 | `latest_submitted_count` | `integer`, nullable | Canonical listings submitted to PPR. |
-| `latest_imported_count` | `integer`, nullable | Properties staged by PPR. |
+| `latest_inserted_count` | `integer`, nullable | New stable properties PPR inserted. |
+| `latest_updated_count` | `integer`, nullable | Existing stable properties PPR updated. |
+| `latest_unchanged_count` | `integer`, nullable | Observations PPR left unchanged. |
 | `latest_rejected_count` | `integer`, nullable | Listings rejected by PPR validation. |
-| `latest_property_batch_id` | `bigint`, nullable | Accepted `properties_batches.id`. |
+| `latest_ingestion_run_id` | `bigint`, nullable | Accepted ingestion-run identity. |
 | `latest_error` | `text`, nullable | Bounded dashboard-safe failure category. |
 | `latest_attempt_origin` | `text`, nullable | Latest completed attempt origin: `manual` or `scheduled`; null before any completion. |
 
 `running` rows require active timing, correlation, and origin fields; `idle`
 rows require all three to be null. A completed status requires a latest origin,
 while a row with no completed status has no latest origin. All stored counts
-are non-negative. The accepted property-batch foreign key is `ON DELETE SET
-NULL`, so deleting a batch removes only the link identity and retains the
+are non-negative. The accepted ingestion-run foreign key is `ON DELETE SET
+NULL`, so deleting a run removes only the link identity and retains the
 attempt outcome and counts.
 
 ## Accepted-ingestion completion boundary
 
 A source transitions from `running` to a successful latest result only after
-PPR accepts and stages its canonical property batch. Later normalization,
+PPR accepts and stages its canonical listings. Later normalization,
 geocoding, property-browser visibility, and matching eligibility are separate
 pipeline work and do not delay scraper completion.
 
 - `latest_submitted_count` is the number of canonical listings sent to PPR. It
   is not a discovery or filtered-candidate count.
-- `latest_imported_count` is the property count PPR confirms is staged in the
-  accepted batch (`inserted_count` for a new batch or `property_count` for a
-  replay).
-- `latest_rejected_count` is PPR's validation rejection count. It is nullable
-  when an accepted replay does not restate the original rejection count.
+- `latest_inserted_count`, `latest_updated_count`, and `latest_unchanged_count`
+  are PPR's separate outcome counts for the accepted listings — never a single
+  combined "imported" figure. A repeat run that observes 350 identical
+  listings reports `inserted: 0`, `updated: 0`, `unchanged: 350`, not "350
+  imported."
+- `latest_rejected_count` is PPR's validation rejection count.
 
-A successful result with a positive rejected count is presented as **Completed
-with warnings**. Zero rejected listings is presented as **Completed**. Both are
-successful outcomes. Deleting the accepted property batch sets only
-`latest_property_batch_id` to null; the status, timestamps, correlation
-reference, and counts remain available.
+For every accepted run, `latest_submitted_count` equals the sum of inserted,
+updated, unchanged, and rejected. A successful result with a positive rejected
+count is presented as **Completed with warnings**. Zero rejected listings is
+presented as **Completed**. Both are successful outcomes. Deleting the
+accepted ingestion run sets only `latest_ingestion_run_id` to null; the
+status, timestamps, correlation reference, and counts remain available.
 
 ## Failed-attempt handling
 
 A source execution or PPR submission failure replaces the previous completed
 result. The failed result retains the failed attempt's start time, completion
-time, and batch reference, but clears all submitted/imported/rejected counts and
-the accepted property-batch identity. Once the source returns to `idle`, an
-operator may deliberately start it again through the ordinary per-source Run
-operation; there is no separate retry operation.
+time, and batch reference, but clears all outcome counts and the accepted
+ingestion-run identity. Once the source returns to `idle`, an operator may
+deliberately start it again through the ordinary per-source Run operation;
+there is no separate retry operation.
 
 Only these bounded categories are stored and returned for normal run failures:
 
@@ -274,9 +223,11 @@ array in static registry order:
       "completed_at": null,
       "batch_reference": "rightmove-8bf51c04-613e-4f6a-850d-c32dce752f15",
       "submitted_count": null,
-      "imported_count": null,
+      "inserted_count": null,
+      "updated_count": null,
+      "unchanged_count": null,
       "rejected_count": null,
-      "property_batch_id": null,
+      "ingestion_run_id": null,
       "error": null
     }
   }

@@ -90,16 +90,20 @@ class RecordingDatabase:
         completed_at: datetime,
         *,
         submitted_count: int,
-        imported_count: int,
-        rejected_count: int | None,
-        property_batch_id: int,
+        inserted_count: int,
+        updated_count: int,
+        unchanged_count: int,
+        rejected_count: int,
+        ingestion_run_id: int,
     ) -> None:
         enabled, _ = self.states[source_name]
         self.states[source_name] = (enabled, "idle")
         self.completions.append(source_name)
-        assert submitted_count == imported_count == 1
+        assert submitted_count == inserted_count == 1
+        assert updated_count == 0
+        assert unchanged_count == 0
         assert rejected_count == 0
-        assert property_batch_id > 0
+        assert ingestion_run_id > 0
 
     async def complete_source_failure(
         self, source_name: str, completed_at: datetime, error: str
@@ -134,11 +138,13 @@ class RecordingIngestionClient:
         self.batches.append(batch)
         return PprIngestionAcceptance(
             status="accepted",
-            batch_id=len(self.batches),
+            ingestion_run_id=len(self.batches),
             batch_reference=batch.batch_reference,
             replayed=False,
             received_count=len(batch.listings),
             inserted_count=len(batch.listings),
+            updated_count=0,
+            unchanged_count=0,
             rejected_count=0,
         )
 

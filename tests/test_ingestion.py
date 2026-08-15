@@ -76,11 +76,13 @@ async def test_new_batch_acceptance_returns_validated_identity_and_counts(
             202,
             json={
                 "status": "accepted",
-                "batch_id": "84",
+                "ingestion_run_id": "84",
                 "batch_reference": "rightmove-accepted-batch",
                 "replayed": False,
                 "received_count": 1,
                 "inserted_count": inserted_count,
+                "updated_count": 0,
+                "unchanged_count": 0,
                 "rejected_count": rejected_count,
                 "listing_errors": [{"sensitive": "ignored"}],
             },
@@ -92,24 +94,28 @@ async def test_new_batch_acceptance_returns_validated_identity_and_counts(
     finally:
         await client.close()
 
-    assert result.batch_id == 84
+    assert result.ingestion_run_id == 84
     assert result.replayed is False
     assert result.received_count == 1
-    assert result.imported_count == inserted_count
+    assert result.inserted_count == inserted_count
     assert result.rejected_count == rejected_count
 
 
 @pytest.mark.anyio
-async def test_replay_acceptance_uses_retained_property_count() -> None:
+async def test_replay_acceptance_returns_retained_counts() -> None:
     def accept(_: Request) -> Response:
         return Response(
             200,
             json={
                 "status": "accepted",
-                "batch_id": "91",
+                "ingestion_run_id": "91",
                 "batch_reference": "rightmove-accepted-batch",
                 "replayed": True,
-                "property_count": 7,
+                "received_count": 7,
+                "inserted_count": 0,
+                "updated_count": 0,
+                "unchanged_count": 7,
+                "rejected_count": 0,
             },
         )
 
@@ -119,10 +125,10 @@ async def test_replay_acceptance_uses_retained_property_count() -> None:
     finally:
         await client.close()
 
-    assert result.batch_id == 91
+    assert result.ingestion_run_id == 91
     assert result.replayed is True
-    assert result.imported_count == 7
-    assert result.rejected_count is None
+    assert result.unchanged_count == 7
+    assert result.rejected_count == 0
 
 
 @pytest.mark.anyio
@@ -138,11 +144,13 @@ async def test_replay_acceptance_uses_retained_property_count() -> None:
             202,
             json={
                 "status": "accepted",
-                "batch_id": "not-an-id-sensitive-content",
+                "ingestion_run_id": "not-an-id-sensitive-content",
                 "batch_reference": "rightmove-accepted-batch",
                 "replayed": False,
                 "received_count": 1,
                 "inserted_count": 1,
+                "updated_count": 0,
+                "unchanged_count": 0,
                 "rejected_count": 0,
             },
         ),
@@ -150,11 +158,13 @@ async def test_replay_acceptance_uses_retained_property_count() -> None:
             202,
             json={
                 "status": "accepted",
-                "batch_id": "84",
+                "ingestion_run_id": "84",
                 "batch_reference": "different-sensitive-batch",
                 "replayed": False,
                 "received_count": 1,
                 "inserted_count": 1,
+                "updated_count": 0,
+                "unchanged_count": 0,
                 "rejected_count": 0,
             },
         ),
@@ -178,3 +188,29 @@ async def test_invalid_acknowledgements_fail_without_response_content(
         isinstance(captured.value, InvalidPprIngestionResponseError)
         and captured.value.__cause__ is not None
     )
+
+
+@pytest.mark.anyio
+async def test_inconsistent_counts_fail_without_being_treated_as_success() -> None:
+    def accept_with_inconsistent_counts(_: Request) -> Response:
+        return Response(
+            202,
+            json={
+                "status": "accepted",
+                "ingestion_run_id": "84",
+                "batch_reference": "rightmove-accepted-batch",
+                "replayed": False,
+                "received_count": 1,
+                "inserted_count": 1,
+                "updated_count": 0,
+                "unchanged_count": 0,
+                "rejected_count": 1,
+            },
+        )
+
+    client = ingestion_client(accept_with_inconsistent_counts)
+    try:
+        with pytest.raises(InvalidPprIngestionResponseError):
+            await client.submit_batch(ingestion_batch())
+    finally:
+        await client.close()

@@ -44,9 +44,11 @@ class RunStatusDatabase(Protocol):
         completed_at: datetime,
         *,
         submitted_count: int,
-        imported_count: int,
-        rejected_count: int | None,
-        property_batch_id: int,
+        inserted_count: int,
+        updated_count: int,
+        unchanged_count: int,
+        rejected_count: int,
+        ingestion_run_id: int,
     ) -> None: ...
 
     async def complete_source_failure(
@@ -199,13 +201,16 @@ async def run_claimed_source(
 
     logger.info(
         "PPR submission accepted "
-        "[batch_reference=%s source=%s property_batch_id=%d "
-        "submitted_count=%d imported_count=%d rejected_count=%s replayed=%s]",
+        "[batch_reference=%s source=%s ingestion_run_id=%d "
+        "submitted_count=%d inserted_count=%d updated_count=%d "
+        "unchanged_count=%d rejected_count=%d replayed=%s]",
         batch_reference,
         source.slug,
-        acceptance.batch_id,
+        acceptance.ingestion_run_id,
         len(listings),
-        acceptance.imported_count,
+        acceptance.inserted_count,
+        acceptance.updated_count,
+        acceptance.unchanged_count,
         acceptance.rejected_count,
         acceptance.replayed,
     )
@@ -215,9 +220,11 @@ async def run_claimed_source(
             source.slug,
             completed_at,
             submitted_count=len(listings),
-            imported_count=acceptance.imported_count,
+            inserted_count=acceptance.inserted_count,
+            updated_count=acceptance.updated_count,
+            unchanged_count=acceptance.unchanged_count,
             rejected_count=acceptance.rejected_count,
-            property_batch_id=acceptance.batch_id,
+            ingestion_run_id=acceptance.ingestion_run_id,
         )
     except Exception:
         logger.exception(

@@ -30,28 +30,6 @@ Create a local environment file and supply non-placeholder values:
 cp .env.example .env
 ```
 
-Apply the scraper-owned migration to the existing PPR database separately from
-application startup:
-
-```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -f migrations/001_create_scraper_sources.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -f migrations/002_expand_scraper_attempt_status.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -f migrations/003_add_scraper_attempt_origin.sql
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -f migrations/004_create_daily_schedule.sql
-```
-
-For a database that already has migrations `001` through `003`, apply only
-`004_create_daily_schedule.sql`. It creates the one global schedule disabled at
-`02:00` with no next run or latest occurrence, so applying the migration cannot
-start scraper work. The operator migrations do not enable Rightmove or the
-daily schedule. See
-[`docs/scraper-sources-schema.md`](docs/scraper-sources-schema.md) for migration
-preflight and operational details.
-
 Start one development server process:
 
 ```bash
@@ -158,7 +136,7 @@ curl \
 
 `GET /v1/schedule` returns the persisted enabled state, zero-padded daily time,
 fixed `Europe/London` timezone, nullable next-run timestamp, configuration
-update timestamp, and nullable latest occurrence. A newly migrated schedule is
+update timestamp, and nullable latest occurrence. A new schedule row is
 disabled at `02:00`, so `next_run_at` and `latest_occurrence` are null. All
 returned timestamps are timezone-aware. This read operation never starts or
 reserves scraper work.
@@ -274,14 +252,11 @@ constructed by route code.
 
 ## Source status persistence
 
-`migrations/001_create_scraper_sources.sql` creates the original service-owned
-`scraper_sources` table. `migrations/002_expand_scraper_attempt_status.sql`
-expands it with one active and one latest-completed attempt projection.
-`migrations/003_add_scraper_attempt_origin.sql` adds the constrained attempt
-origins and backfills existing attempts as manual.
-`migrations/004_create_daily_schedule.sql` creates the singleton schedule and
-its one nullable latest-occurrence projection. These migrations are
-operator-applied; startup never creates or changes schema.
+The service persists source status in the `scraper_sources` table and the
+singleton `scraper_daily_schedule` table. Schema is operator-applied; startup
+never creates or changes schema. See
+[`docs/scraper-sources-schema.md`](docs/scraper-sources-schema.md) for the
+current column-level schema.
 
 Before accepting requests, production startup connects to PostgreSQL and first
 verifies that the required schedule table, singleton row, fixed timezone, and
@@ -297,13 +272,12 @@ it does not retry the scrape.
 Startup also inserts a disabled row for each missing coded source. Existing
 enabled values are preserved. Database-only source rows are not revived or
 exposed because only the static code registry can supply source
-implementations. PostgreSQL unavailability, a missing schedule row, or a
-missing/incomplete operator migration fails startup visibly. Deploy and
-successfully apply schema migrations before starting the application process.
-Reconciliation changes row values only; it never creates or alters schema.
+implementations. PostgreSQL unavailability, a missing schedule row, or an incomplete schema
+fails startup visibly. Reconciliation changes row values only; it never
+creates or alters schema.
 
-The default test command remains network-isolated. Run the PostgreSQL migration
-and reconciliation integration coverage explicitly against a database on which
+The default test command remains network-isolated. Run the PostgreSQL
+reconciliation integration coverage explicitly against a database on which
 the test user may create temporary schemas:
 
 ```bash
@@ -370,10 +344,9 @@ The image starts this production command:
 uvicorn ppr_scraper.app:create_app --factory --host 0.0.0.0 --port 8000
 ```
 
-Apply every pending scraper migration successfully before deploying application
-code. Startup verifies the schema and singleton schedule and refuses to serve
-when migration `004` or another required projection is absent; it never applies
-or repairs schema itself.
+Startup verifies the schema and singleton schedule and refuses to serve when a
+required table or projection is absent; it never applies or repairs schema
+itself.
 
 Deploy **one continuously running process, exactly one replica, and one
 application worker**. Do not add Uvicorn's `--workers` option, use a multiprocess

@@ -24,20 +24,21 @@ class InvalidPprIngestionResponseError(RuntimeError):
 
 
 class PprIngestionAcceptance(BaseModel):
-    """Validated details from PPR's accepted property-batch acknowledgement."""
+    """Validated details from PPR's accepted ingestion-run acknowledgement."""
 
     model_config = ConfigDict(extra="ignore", frozen=True, strict=True)
 
     status: Literal["accepted"]
-    batch_id: int = Field(gt=0, le=9_223_372_036_854_775_807)
+    ingestion_run_id: int = Field(gt=0, le=9_223_372_036_854_775_807)
     batch_reference: str
     replayed: bool
-    received_count: int | None = Field(default=None, ge=0)
-    inserted_count: int | None = Field(default=None, ge=0)
-    rejected_count: int | None = Field(default=None, ge=0)
-    property_count: int | None = Field(default=None, ge=0)
+    received_count: int = Field(ge=0)
+    inserted_count: int = Field(ge=0)
+    updated_count: int = Field(ge=0)
+    unchanged_count: int = Field(ge=0)
+    rejected_count: int = Field(ge=0)
 
-    @field_validator("batch_id", mode="before")
+    @field_validator("ingestion_run_id", mode="before")
     @classmethod
     def normalize_postgres_bigint(cls, value: object) -> object:
         """Accept node-postgres' decimal-string encoding for a BIGINT identity."""
@@ -53,28 +54,18 @@ class PprIngestionAcceptance(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def acknowledgement_counts_match_replay_state(self) -> Self:
-        if self.replayed:
-            if self.property_count is None:
-                raise ValueError("replay acknowledgements require property_count")
-        elif (
-            self.received_count is None
-            or self.inserted_count is None
-            or self.rejected_count is None
+    def counts_are_internally_consistent(self) -> Self:
+        if self.received_count != (
+            self.inserted_count
+            + self.updated_count
+            + self.unchanged_count
+            + self.rejected_count
         ):
             raise ValueError(
-                "new-batch acknowledgements require received, inserted, "
-                "and rejected counts"
+                "received_count must equal inserted, updated, unchanged, "
+                "and rejected counts combined"
             )
         return self
-
-    @property
-    def imported_count(self) -> int:
-        """Return the count PPR confirms is staged in the accepted batch."""
-        count = self.property_count if self.replayed else self.inserted_count
-        if count is None:  # guarded by acknowledgement_counts_match_replay_state
-            raise AssertionError("validated acknowledgement has no imported count")
-        return count
 
 
 class PprIngestionClient(Protocol):

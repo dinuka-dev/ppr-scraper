@@ -129,18 +129,22 @@ class RecordingRunDatabase:
         completed_at: datetime,
         *,
         submitted_count: int,
-        imported_count: int,
-        rejected_count: int | None,
-        property_batch_id: int,
+        inserted_count: int,
+        updated_count: int,
+        unchanged_count: int,
+        rejected_count: int,
+        ingestion_run_id: int,
     ) -> None:
         assert source_name == "rightmove"
         assert isinstance(completed_at, datetime)
         self.completed_at = completed_at
         self.completion_outcome = {
             "submitted_count": submitted_count,
-            "imported_count": imported_count,
+            "inserted_count": inserted_count,
+            "updated_count": updated_count,
+            "unchanged_count": unchanged_count,
             "rejected_count": rejected_count,
-            "property_batch_id": property_batch_id,
+            "ingestion_run_id": ingestion_run_id,
         }
         self.completion_monotonic = monotonic()
         self.source_row.update(
@@ -205,11 +209,13 @@ def run_app(
             202,
             json={
                 "status": "accepted",
-                "batch_id": "101",
+                "ingestion_run_id": "101",
                 "batch_reference": body["batch_reference"],
                 "replayed": False,
                 "received_count": len(body["listings"]),
                 "inserted_count": len(body["listings"]),
+                "updated_count": 0,
+                "unchanged_count": 0,
                 "rejected_count": 0,
             },
         )
@@ -304,9 +310,11 @@ def test_successful_run_claims_submits_once_and_records_success(
     assert database.source_row["error"] is None
     assert database.completion_outcome == {
         "submitted_count": 2,
-        "imported_count": 2,
+        "inserted_count": 2,
+        "updated_count": 0,
+        "unchanged_count": 0,
         "rejected_count": 0,
-        "property_batch_id": 101,
+        "ingestion_run_id": 101,
     }
     assert database.completed_at is not None
     assert database.completed_at.tzinfo is not None

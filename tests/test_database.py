@@ -48,6 +48,11 @@ ORIGIN_MIGRATION_PATH = (
 SCHEDULE_MIGRATION_PATH = (
     Path(__file__).resolve().parents[1] / "migrations" / "004_create_daily_schedule.sql"
 )
+INGESTION_OUTCOMES_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "005_report_ingestion_outcomes.sql"
+)
 
 
 @pytest.mark.integration
@@ -342,6 +347,7 @@ async def apply_expanded_schema(connection: asyncpg.Connection) -> None:
     await connection.execute(BASE_MIGRATION_PATH.read_text())
     await connection.execute(EXPANSION_MIGRATION_PATH.read_text())
     await connection.execute(ORIGIN_MIGRATION_PATH.read_text())
+    await connection.execute(INGESTION_OUTCOMES_MIGRATION_PATH.read_text())
 
 
 @pytest.mark.integration
@@ -427,6 +433,7 @@ async def test_migration_enforces_source_status_contract() -> None:
             property_batch_id,
         )
         await connection.execute(ORIGIN_MIGRATION_PATH.read_text())
+        await connection.execute(INGESTION_OUTCOMES_MIGRATION_PATH.read_text())
 
         columns = {
             row["column_name"]: row
@@ -450,9 +457,11 @@ async def test_migration_enforces_source_status_contract() -> None:
             "latest_completed_at",
             "latest_batch_reference",
             "latest_submitted_count",
-            "latest_imported_count",
+            "latest_inserted_count",
+            "latest_updated_count",
+            "latest_unchanged_count",
             "latest_rejected_count",
-            "latest_property_batch_id",
+            "latest_ingestion_run_id",
             "latest_error",
             "latest_attempt_origin",
             "enabled",
@@ -463,7 +472,7 @@ async def test_migration_enforces_source_status_contract() -> None:
         assert columns["latest_completed_at"]["data_type"] == (
             "timestamp with time zone"
         )
-        assert columns["latest_property_batch_id"]["data_type"] == "bigint"
+        assert columns["latest_ingestion_run_id"]["data_type"] == "bigint"
         primary_key_columns = await connection.fetch(
             """
             SELECT key_column_usage.column_name
@@ -513,9 +522,9 @@ async def test_migration_enforces_source_status_contract() -> None:
         assert completed_row["latest_completed_at"] == completed_at
         assert completed_row["latest_batch_reference"] == "completed-existing"
         assert completed_row["latest_submitted_count"] == 12
-        assert completed_row["latest_imported_count"] == 10
+        assert completed_row["latest_inserted_count"] == 10
         assert completed_row["latest_rejected_count"] == 2
-        assert completed_row["latest_property_batch_id"] == property_batch_id
+        assert completed_row["latest_ingestion_run_id"] == property_batch_id
         assert completed_row["latest_attempt_origin"] == "manual"
 
         with pytest.raises(asyncpg.UniqueViolationError):
@@ -576,7 +585,7 @@ async def test_migration_enforces_source_status_contract() -> None:
         await connection.execute(
             """
             UPDATE scraper_sources
-            SET latest_property_batch_id = $1
+            SET latest_ingestion_run_id = $1
             WHERE source_name = 'rightmove'
             """,
             delete_test_property_batch_id,
@@ -589,7 +598,7 @@ async def test_migration_enforces_source_status_contract() -> None:
             "SELECT * FROM scraper_sources WHERE source_name = 'rightmove'"
         )
         assert after_delete is not None
-        assert after_delete["latest_property_batch_id"] is None
+        assert after_delete["latest_ingestion_run_id"] is None
         assert after_delete["latest_run_status"] == "failed"
         assert after_delete["latest_completed_at"] == completed_at
         assert after_delete["latest_error"] == "previous safe error"
@@ -669,9 +678,11 @@ async def test_reconciliation_preserves_history_and_ignores_obsolete_sources(
                 latest_started_at = $1,
                 latest_batch_reference = 'rightmove-previous-success',
                 latest_submitted_count = 12,
-                latest_imported_count = 10,
+                latest_inserted_count = 10,
+                latest_updated_count = 0,
+                latest_unchanged_count = 0,
                 latest_rejected_count = 2,
-                latest_property_batch_id = $2
+                latest_ingestion_run_id = $2
             WHERE source_name = 'rightmove'
             """,
             previous_completed_at,
@@ -711,9 +722,11 @@ async def test_reconciliation_preserves_history_and_ignores_obsolete_sources(
         )
         assert rightmove["latest_batch_reference"] == "rightmove-active"
         assert rightmove["latest_submitted_count"] is None
-        assert rightmove["latest_imported_count"] is None
+        assert rightmove["latest_inserted_count"] is None
+        assert rightmove["latest_updated_count"] is None
+        assert rightmove["latest_unchanged_count"] is None
         assert rightmove["latest_rejected_count"] is None
-        assert rightmove["latest_property_batch_id"] is None
+        assert rightmove["latest_ingestion_run_id"] is None
         assert rightmove["latest_error"] == RESTART_INTERRUPTION_ERROR
         assert rightmove["latest_attempt_origin"] == "scheduled"
 
@@ -728,9 +741,11 @@ async def test_reconciliation_preserves_history_and_ignores_obsolete_sources(
         assert interrupted_attempt.completed_at == rightmove["latest_completed_at"]
         assert interrupted_attempt.batch_reference == "rightmove-active"
         assert interrupted_attempt.submitted_count is None
-        assert interrupted_attempt.imported_count is None
+        assert interrupted_attempt.inserted_count is None
+        assert interrupted_attempt.updated_count is None
+        assert interrupted_attempt.unchanged_count is None
         assert interrupted_attempt.rejected_count is None
-        assert interrupted_attempt.property_batch_id is None
+        assert interrupted_attempt.ingestion_run_id is None
         assert interrupted_attempt.error == RESTART_INTERRUPTION_ERROR
         assert interrupted_attempt.origin == "scheduled"
 
@@ -1078,9 +1093,11 @@ async def test_success_completion_retains_outcome_after_batch_deletion() -> None
             "rightmove",
             completed_at,
             submitted_count=12,
-            imported_count=10,
+            inserted_count=10,
+            updated_count=0,
+            unchanged_count=0,
             rejected_count=2,
-            property_batch_id=property_batch_id,
+            ingestion_run_id=property_batch_id,
         )
 
         completed = await connection.fetchrow(
@@ -1096,9 +1113,11 @@ async def test_success_completion_retains_outcome_after_batch_deletion() -> None
         assert completed["latest_completed_at"] == completed_at
         assert completed["latest_batch_reference"] == "rightmove-accepted"
         assert completed["latest_submitted_count"] == 12
-        assert completed["latest_imported_count"] == 10
+        assert completed["latest_inserted_count"] == 10
+        assert completed["latest_updated_count"] == 0
+        assert completed["latest_unchanged_count"] == 0
         assert completed["latest_rejected_count"] == 2
-        assert completed["latest_property_batch_id"] == property_batch_id
+        assert completed["latest_ingestion_run_id"] == property_batch_id
         assert completed["latest_error"] is None
         assert completed["latest_attempt_origin"] == "scheduled"
 
@@ -1111,13 +1130,13 @@ async def test_success_completion_retains_outcome_after_batch_deletion() -> None
             "SELECT * FROM scraper_sources WHERE source_name = 'rightmove'"
         )
         assert after_delete is not None
-        assert after_delete["latest_property_batch_id"] is None
+        assert after_delete["latest_ingestion_run_id"] is None
         assert after_delete["latest_run_status"] == "success"
         assert after_delete["latest_started_at"] == started_at
         assert after_delete["latest_completed_at"] == completed_at
         assert after_delete["latest_batch_reference"] == "rightmove-accepted"
         assert after_delete["latest_submitted_count"] == 12
-        assert after_delete["latest_imported_count"] == 10
+        assert after_delete["latest_inserted_count"] == 10
         assert after_delete["latest_rejected_count"] == 2
 
 
@@ -1145,9 +1164,9 @@ async def test_failure_completion_replaces_success_and_allows_a_new_claim() -> N
                 latest_completed_at,
                 latest_batch_reference,
                 latest_submitted_count,
-                latest_imported_count,
+                latest_inserted_count,
                 latest_rejected_count,
-                latest_property_batch_id,
+                latest_ingestion_run_id,
                 latest_error,
                 latest_attempt_origin,
                 enabled
@@ -1196,9 +1215,9 @@ async def test_failure_completion_replaces_success_and_allows_a_new_claim() -> N
         assert row["latest_completed_at"] == completed_at
         assert row["latest_batch_reference"] == "rightmove-failed-attempt"
         assert row["latest_submitted_count"] is None
-        assert row["latest_imported_count"] is None
+        assert row["latest_inserted_count"] is None
         assert row["latest_rejected_count"] is None
-        assert row["latest_property_batch_id"] is None
+        assert row["latest_ingestion_run_id"] is None
         assert row["latest_error"] == "PPR ingestion request failed"
         assert row["latest_attempt_origin"] == "scheduled"
 
@@ -1210,9 +1229,9 @@ async def test_failure_completion_replaces_success_and_allows_a_new_claim() -> N
         assert failed_attempt.completed_at == completed_at
         assert failed_attempt.batch_reference == "rightmove-failed-attempt"
         assert failed_attempt.submitted_count is None
-        assert failed_attempt.imported_count is None
+        assert failed_attempt.inserted_count is None
         assert failed_attempt.rejected_count is None
-        assert failed_attempt.property_batch_id is None
+        assert failed_attempt.ingestion_run_id is None
         assert failed_attempt.error == "PPR ingestion request failed"
         assert failed_attempt.origin == "scheduled"
 
