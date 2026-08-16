@@ -1,5 +1,10 @@
 # Scraper source and daily schedule schema
 
+Derived commentary on the two tables this service owns. It explains what the
+columns mean, which the schema dump cannot. `ppr-frontend/schema.sql` is the
+complete, executable schema for the shared database and the authoritative
+definition; where this file disagrees with it, `schema.sql` is correct.
+
 The scraper service owns one `scraper_sources` row per known or historical
 source. The static source registry remains authoritative for which rows can be
 listed or executed. This table retains only an active attempt and the latest

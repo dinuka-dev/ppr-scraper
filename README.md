@@ -254,9 +254,14 @@ constructed by route code.
 
 The service persists source status in the `scraper_sources` table and the
 singleton `scraper_daily_schedule` table. Schema is operator-applied; startup
-never creates or changes schema. See
-[`docs/scraper-sources-schema.md`](docs/scraper-sources-schema.md) for the
-current column-level schema.
+never creates or changes schema.
+
+Both tables live in the one PostgreSQL database shared with the dashboard and
+the backend worker. Its complete, executable schema is `ppr-frontend/schema.sql`,
+which is also how an empty database is built and where schema changes are
+recorded. [`docs/scraper-sources-schema.md`](docs/scraper-sources-schema.md) is
+derived commentary describing these two tables column by column; where it
+disagrees with `schema.sql`, `schema.sql` is correct.
 
 Before accepting requests, production startup connects to PostgreSQL and first
 verifies that the required schedule table, singleton row, fixed timezone, and
@@ -276,13 +281,25 @@ implementations. PostgreSQL unavailability, a missing schedule row, or an incomp
 fails startup visibly. Reconciliation changes row values only; it never
 creates or alters schema.
 
-The default test command remains network-isolated. Run the PostgreSQL
-reconciliation integration coverage explicitly against a database on which
-the test user may create temporary schemas:
+The default test command remains network-isolated. The PostgreSQL
+reconciliation integration coverage is run explicitly against a database on
+which the test user may create temporary schemas:
 
 ```bash
 TEST_DATABASE_URL=postgresql://... uv run pytest -m integration
 ```
+
+**These integration tests are out of date and will fail.** They build their
+fixture schema by reading `migrations/001_create_scraper_sources.sql` through
+`005_report_ingestion_outcomes.sql`, and those files were deleted after the
+migrations were applied, so `migrations/` is now empty. They also create a stub
+`properties_batches` table, which no longer exists in the real schema. They are
+skipped unless `TEST_DATABASE_URL` is set, so the default suite is unaffected.
+
+Rebuilding them on `ppr-frontend/schema.sql` is the natural fix, but that dump
+qualifies every object with `public.`, while these tests deliberately run inside
+an isolated temporary schema. Resolve that during the deployment rehearsal
+rather than by loosening the isolation.
 
 ## Source integration contract
 
