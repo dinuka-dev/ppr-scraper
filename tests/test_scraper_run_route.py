@@ -190,17 +190,17 @@ def run_app(
 
 def test_generic_and_rightmove_compatibility_paths_share_start_behavior() -> None:
     database = RecordingDatabase(
-        states={"rightmove": (True, "idle"), "alpha": (True, "idle")}
+        states={"rightmove": (True, "idle"), "lsh": (True, "idle")}
     )
     ingestion = RecordingIngestionClient()
     sources = {
         "rightmove": RecordingSource("rightmove"),
-        "alpha": RecordingSource("alpha"),
+        "lsh": RecordingSource("lsh"),
     }
 
     with TestClient(run_app(database, ingestion, sources)) as client:
         compatibility = client.post("/v1/scrapers/rightmove/run", headers=AUTHORIZATION)
-        generic = client.post("/v1/scrapers/alpha/run", headers=AUTHORIZATION)
+        generic = client.post("/v1/scrapers/lsh/run", headers=AUTHORIZATION)
 
     assert compatibility.status_code == generic.status_code == 202
     assert compatibility.json() == {
@@ -209,16 +209,16 @@ def test_generic_and_rightmove_compatibility_paths_share_start_behavior() -> Non
         "batch_reference": "rightmove-accepted",
     }
     assert generic.json() == {
-        "source": "alpha",
+        "source": "lsh",
         "started_at": "2026-08-13T06:30:00Z",
-        "batch_reference": "alpha-accepted",
+        "batch_reference": "lsh-accepted",
     }
-    assert database.claims == ["rightmove", "alpha"]
-    assert database.completions == ["rightmove", "alpha"]
-    assert sources["rightmove"].calls == sources["alpha"].calls == 1
+    assert database.claims == ["rightmove", "lsh"]
+    assert database.completions == ["rightmove", "lsh"]
+    assert sources["rightmove"].calls == sources["lsh"].calls == 1
     assert [batch.batch_reference for batch in ingestion.batches] == [
         "rightmove-accepted",
-        "alpha-accepted",
+        "lsh-accepted",
     ]
 
 

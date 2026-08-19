@@ -4,12 +4,12 @@ Standalone FastAPI boundary for PPR property-source integrations. It provides
 process liveness, configuration/application seams, a Python mirror of PPR's
 version-1 canonical ingestion contract, a static source registry, persistent
 source operational status, an authenticated full-run trigger, and fetch-only
-Rightmove listing inspection. It can also reserve and run every eligible coded
-source sequentially. The service owns one disabled-by-default UK-local daily
-schedule that authenticated clients can inspect and enable. A scheduler loop in
-the service process evaluates that schedule approximately once per minute.
-Completed Rightmove results are adapted to the canonical contract and submitted
-to PPR.
+listing inspection at the source boundary. It can also reserve and run every
+eligible coded source sequentially. The service owns one disabled-by-default
+UK-local daily schedule that authenticated clients can inspect and enable. A
+scheduler loop in the service process evaluates that schedule approximately
+once per minute. Completed Rightmove and LSH results are adapted to the
+canonical contract and submitted to PPR.
 
 ## Requirements
 
@@ -68,11 +68,11 @@ curl -X POST \
 ```
 
 Replace `{source}` with a slug returned by `GET /v1/scrapers`, such as
-`rightmove`. An eligible run is atomically reserved and returns `202` with the
-source slug, timezone-aware start time, and unique source-prefixed batch
-reference before source work executes in process. Unknown coded-source paths
-return `404`; disabled or already-running sources return `409`, and neither
-response schedules work.
+`rightmove` or `lsh`. An eligible run is atomically reserved and returns `202`
+with the source slug, timezone-aware start time, and unique source-prefixed
+batch reference before source work executes in process. Unknown coded-source
+paths return `404`; disabled or already-running sources return `409`, and
+neither response schedules work.
 
 `POST /v1/scrapers/rightmove/run` remains the documented Rightmove compatibility
 operation. It delegates to the same generic claim-and-start behavior and uses
@@ -225,7 +225,18 @@ RIGHTMOVE_LIVE_LISTING_ID=164227544 \
 uv run pytest -m live tests/test_rightmove_live.py
 ```
 
-The normal test suite never makes a Rightmove request.
+Run the opt-in live LSH smoke test with a current listing ID:
+
+```bash
+RUN_LSH_LIVE=1 \
+LSH_LIVE_LISTING_ID=2051805 \
+uv run pytest -m live tests/test_lsh_live.py
+```
+
+The LSH smoke test performs a real configured search, maps one returned detail
+page, and resolves the supplied listing ID through the sitemap. The normal test
+suite never makes a request to Rightmove, LSH, the LSH sitemap, or the postcode
+lookup service.
 
 ## Environment contract
 
@@ -281,6 +292,21 @@ implementations. PostgreSQL unavailability, a missing schedule row, or an incomp
 fails startup visibly. Reconciliation changes row values only; it never
 creates or alters schema.
 
+### Enabling a source
+
+Source rows are disabled by default when startup reconciliation first inserts
+them. There is deliberately no API or dashboard control for changing this
+database-owned flag. After deploying and restarting, confirm the source card is
+present, then enable only the source that has passed a manual check:
+
+```sql
+UPDATE scraper_sources SET enabled = TRUE WHERE source_name = 'lsh';
+```
+
+Start one manual LSH run and check its counts before enabling any daily schedule.
+Enabling `lsh` only makes it eligible for manual runs and run-all; scheduled
+scraping remains globally disabled until it is deliberately configured.
+
 The default test command remains network-isolated. The PostgreSQL
 reconciliation integration coverage is run explicitly against a database on
 which the test user may create temporary schemas:
@@ -329,6 +355,16 @@ It does not launch a browser. Full runs search the fixed locations and limits in
 occurrence while deduplicating listing IDs, pre-filter sector candidates, and
 fetch at most `MAX_CONCURRENT_DETAIL_REQUESTS` detail pages at once.
 
+LSH exposes the same two operations from `sources/lsh/`. It searches the fixed
+eight locations for for-sale listings, pages each location, preserves the first
+occurrence of a listing ID, and fetches detail pages with bounded concurrency.
+The full-run scope is £1,000,000–£7,000,000, no more than 30,000 square feet,
+and the same healthcare, education, offices, leisure, and small industrial
+sectors as Rightmove. Listings without a price or square-foot size are rejected.
+The sitemap supplies source update timestamps and ID-to-URL resolution; a
+postcode lookup enriches local authority when available, but either enrichment
+can be absent without failing a full scrape.
+
 The fixed full-run scope is £1,000,000–£7,000,000, no more than 30,000 square
 feet, across London, Essex, Hertfordshire, Berkshire, Buckinghamshire, Kent,
 Surrey, and South East. Target sectors are healthcare, education, offices,
@@ -342,9 +378,9 @@ an otherwise available listing missing its address or size is returned with an
 `SourceListingNotFoundError` from an inaccessible or uninterpretable upstream
 with `SourceUpstreamError`.
 
-The checked-in normal tests use fakes and never access Rightmove. The live smoke
-test is guarded by explicit environment opt-in and remains outside continuous
-integration.
+The checked-in normal tests use fakes and never access either source. Each live
+smoke test is guarded by explicit environment opt-in and remains outside
+continuous integration.
 
 ## Container and deployment
 

@@ -76,7 +76,7 @@ def status_app(
 def test_list_returns_only_coded_sources_in_registry_order() -> None:
     database = RecordingStatusDatabase(
         statuses=(
-            SourceStatusRecord("alpha", False, None),
+            SourceStatusRecord("lsh", False, None),
             SourceStatusRecord(
                 "database-only",
                 True,
@@ -95,14 +95,14 @@ def test_list_returns_only_coded_sources_in_registry_order() -> None:
                     origin="manual",
                 ),
             ),
-            SourceStatusRecord("bravo", True, None),
+            SourceStatusRecord("rightmove", True, None),
         )
     )
     app = status_app(
         database=database,
         sources={
-            "bravo": registered_source("bravo", "Bravo Source"),
-            "alpha": registered_source("alpha", None),
+            "rightmove": registered_source("rightmove", "Rightmove"),
+            "lsh": registered_source("lsh", "LSH"),
         },
     )
 
@@ -112,19 +112,19 @@ def test_list_returns_only_coded_sources_in_registry_order() -> None:
     assert response.status_code == 200
     assert response.json() == [
         {
-            "source": "bravo",
-            "name": "Bravo Source",
+            "source": "rightmove",
+            "name": "Rightmove",
             "enabled": True,
             "latest_attempt": None,
         },
         {
-            "source": "alpha",
-            "name": "Alpha",
+            "source": "lsh",
+            "name": "LSH",
             "enabled": False,
             "latest_attempt": None,
         },
     ]
-    assert database.list_calls == [("bravo", "alpha")]
+    assert database.list_calls == [("rightmove", "lsh")]
 
 
 def test_running_attempt_contains_no_previous_completed_result() -> None:

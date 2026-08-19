@@ -235,6 +235,12 @@ array in static registry order:
       "ingestion_run_id": null,
       "error": null
     }
+  },
+  {
+    "source": "lsh",
+    "name": "LSH",
+    "enabled": false,
+    "latest_attempt": null
   }
 ]
 ```

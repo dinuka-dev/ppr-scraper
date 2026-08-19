@@ -5,7 +5,7 @@ import pytest
 from ppr_scraper.app import ApplicationDependencies
 from ppr_scraper.config import Settings
 from ppr_scraper.contracts import CanonicalListing
-from ppr_scraper.sources import SOURCE_REGISTRY, RegisteredSource, rightmove
+from ppr_scraper.sources import SOURCE_REGISTRY, RegisteredSource, lsh, rightmove
 from ppr_scraper.sources.errors import SourceListingNotFoundError
 
 
@@ -70,10 +70,14 @@ async def test_generic_fake_uses_the_registered_source_interface() -> None:
     assert implementation.fetched_ids == ["requested-listing"]
 
 
-def test_registry_contains_only_coded_rightmove_integration() -> None:
-    assert list(SOURCE_REGISTRY) == ["rightmove"]
+def test_registry_contains_coded_integrations_in_order() -> None:
+    assert list(SOURCE_REGISTRY) == ["rightmove", "lsh"]
     assert SOURCE_REGISTRY["rightmove"].scrape_all is rightmove.scrape_all
     assert SOURCE_REGISTRY["rightmove"].fetch_listing is rightmove.fetch_listing
+    assert SOURCE_REGISTRY["rightmove"].name == "Rightmove"
+    assert SOURCE_REGISTRY["lsh"].scrape_all is lsh.scrape_all
+    assert SOURCE_REGISTRY["lsh"].fetch_listing is lsh.fetch_listing
+    assert SOURCE_REGISTRY["lsh"].name == "LSH"
 
 
 def test_application_dependencies_allow_a_controlled_source_registry() -> None:

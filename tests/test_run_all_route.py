@@ -295,10 +295,10 @@ def run_all_app(
 def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> None:
     database = RecordingRunAllDatabase(
         rows={
-            "alpha": source_row("alpha"),
+            "rightmove": source_row("rightmove"),
             "disabled": source_row("disabled", enabled=False),
             "busy": source_row("busy", current_status="running"),
-            "bravo": source_row("bravo"),
+            "lsh": source_row("lsh"),
             "obsolete": source_row("obsolete"),
         }
     )
@@ -307,10 +307,10 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
         database=database,
         ingestion_client=ingestion_client,
         source_specs=[
-            ("alpha", None, "bravo"),
+            ("rightmove", None, "lsh"),
             ("disabled", None, None),
             ("busy", None, None),
-            ("bravo", None, None),
+            ("lsh", None, None),
             ("missing", None, None),
         ],
     )
@@ -320,7 +320,7 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
 
     assert response.status_code == 202
     body = response.json()
-    assert [item["source"] for item in body["started"]] == ["alpha", "bravo"]
+    assert [item["source"] for item in body["started"]] == ["rightmove", "lsh"]
     assert body["skipped"] == [
         {"source": "disabled", "reason": "disabled"},
         {"source": "busy", "reason": "already_running"},
@@ -328,46 +328,49 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
         {"source": "obsolete", "reason": "not_registered"},
     ]
     references = {item["source"]: item["batch_reference"] for item in body["started"]}
-    assert references["alpha"].startswith("alpha-")
-    assert references["bravo"].startswith("bravo-")
+    assert references["rightmove"].startswith("rightmove-")
+    assert references["lsh"].startswith("lsh-")
     assert len(set(references.values())) == 2
 
     assert execution_events == [
-        "start:alpha",
-        "end:alpha",
-        "start:bravo",
-        "end:bravo",
+        "start:rightmove",
+        "end:rightmove",
+        "start:lsh",
+        "end:lsh",
     ]
-    assert sources["alpha"].competing_claim_results == [False]
+    assert sources["rightmove"].competing_claim_results == [False]
     assert sources["disabled"].calls == 0
     assert sources["busy"].calls == 0
     assert sources["missing"].calls == 0
-    assert sources["alpha"].observed_rows[0]["alpha"]["current_status"] == "running"
-    assert sources["alpha"].observed_rows[0]["bravo"]["current_status"] == "running"
+    assert (
+        sources["rightmove"].observed_rows[0]["rightmove"]["current_status"]
+        == "running"
+    )
+    assert sources["rightmove"].observed_rows[0]["lsh"]["current_status"] == "running"
 
-    assert database.completion_order == ["alpha", "bravo"]
+    assert database.completion_order == ["rightmove", "lsh"]
     assert database.reservation_origins == ["manual"]
-    assert database.rows["alpha"]["last_run_status"] == "success"
-    assert database.rows["bravo"]["last_run_status"] == "success"
+    assert database.rows["rightmove"]["last_run_status"] == "success"
+    assert database.rows["lsh"]["last_run_status"] == "success"
     assert database.rows["disabled"]["current_status"] == "idle"
     assert database.rows["busy"]["current_status"] == "running"
     assert database.rows["obsolete"]["current_status"] == "idle"
 
     assert [batch.batch_reference for batch in ingestion_client.submissions] == [
-        references["alpha"],
-        references["bravo"],
+        references["rightmove"],
+        references["lsh"],
     ]
     assert [batch.listings[0].source for batch in ingestion_client.submissions] == [
-        "alpha",
-        "bravo",
+        "rightmove",
+        "lsh",
     ]
 
 
 def test_run_all_continues_after_one_reserved_source_fails() -> None:
     database = RecordingRunAllDatabase(
         rows={
-            "alpha": source_row("alpha"),
-            "bravo": source_row("bravo"),
+            "lsh": source_row("lsh"),
+            "rightmove": source_row("rightmove"),
         }
     )
     ingestion_client = RecordingIngestionClient()
@@ -375,8 +378,8 @@ def test_run_all_continues_after_one_reserved_source_fails() -> None:
         database=database,
         ingestion_client=ingestion_client,
         source_specs=[
-            ("alpha", RuntimeError("source failure with secret payload"), None),
-            ("bravo", None, None),
+            ("lsh", RuntimeError("source failure with secret payload"), None),
+            ("rightmove", None, None),
         ],
     )
 
@@ -385,20 +388,20 @@ def test_run_all_continues_after_one_reserved_source_fails() -> None:
 
     assert response.status_code == 202
     assert execution_events == [
-        "start:alpha",
-        "end:alpha",
-        "start:bravo",
-        "end:bravo",
+        "start:lsh",
+        "end:lsh",
+        "start:rightmove",
+        "end:rightmove",
     ]
-    assert sources["alpha"].calls == sources["bravo"].calls == 1
-    assert database.completion_order == ["alpha", "bravo"]
-    assert database.rows["alpha"]["current_status"] == "idle"
-    assert database.rows["alpha"]["last_run_status"] == "failed"
-    assert database.rows["alpha"]["error"] == "Source execution failed"
-    assert database.rows["bravo"]["current_status"] == "idle"
-    assert database.rows["bravo"]["last_run_status"] == "success"
+    assert sources["lsh"].calls == sources["rightmove"].calls == 1
+    assert database.completion_order == ["lsh", "rightmove"]
+    assert database.rows["lsh"]["current_status"] == "idle"
+    assert database.rows["lsh"]["last_run_status"] == "failed"
+    assert database.rows["lsh"]["error"] == "Source execution failed"
+    assert database.rows["rightmove"]["current_status"] == "idle"
+    assert database.rows["rightmove"]["last_run_status"] == "success"
     assert len(ingestion_client.submissions) == 1
-    assert ingestion_client.submissions[0].listings[0].source == "bravo"
+    assert ingestion_client.submissions[0].listings[0].source == "rightmove"
 
 
 def test_shared_run_all_operation_can_reserve_scheduled_attempts() -> None:
