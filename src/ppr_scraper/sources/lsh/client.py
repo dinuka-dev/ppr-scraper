@@ -38,12 +38,12 @@ class LshClient:
         self._fetch_page = fetch_page or _fetch_by_method
         self._local_authority_lookups: dict[str, asyncio.Task[str | None]] = {}
 
-    async def search_candidates(self) -> list[ListingCandidate]:
+    async def search_candidates(self) -> tuple[list[ListingCandidate], bool]:
         """Search every configured location and keep each listing's first sighting.
 
         A failure in one location is logged and does not discard listings found
-        under other locations.  If every location fails, the source is treated
-        as inaccessible.
+        under other locations. The boolean reports whether every configured
+        location succeeded. If every location fails, the source is inaccessible.
         """
         candidates_by_id: dict[str, ListingCandidate] = {}
         successful_locations = 0
@@ -74,7 +74,8 @@ class LshClient:
         if successful_locations == 0:
             raise SourceUpstreamError("Every configured LSH location failed")
 
-        return list(candidates_by_id.values())
+        source_complete = successful_locations == len(config.LOCATIONS)
+        return list(candidates_by_id.values()), source_complete
 
     async def load_sitemap(self) -> dict[str, str | None]:
         """Return each indexed listing's last-modified value, keyed by listing ID."""

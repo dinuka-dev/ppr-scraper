@@ -17,7 +17,7 @@ from ppr_scraper.app import ApplicationDependencies, create_app
 from ppr_scraper.config import Settings
 from ppr_scraper.contracts import CanonicalListing
 from ppr_scraper.ingestion import HttpPprIngestionClient
-from ppr_scraper.sources import RegisteredSource
+from ppr_scraper.sources import RegisteredSource, SourceRunResult
 
 RUN_PATH = "/v1/scrapers/rightmove/run"
 AUTHORIZATION = {"Authorization": "Bearer inbound-test-token"}
@@ -62,7 +62,7 @@ class SuccessfulSource:
     calls: int = 0
     observed_rows: list[dict[str, object]] = field(default_factory=list)
 
-    async def scrape_all(self) -> list[CanonicalListing]:
+    async def scrape_all(self) -> SourceRunResult:
         self.calls += 1
         assert self.database is not None
         assert self.response_sent is not None
@@ -70,7 +70,10 @@ class SuccessfulSource:
             "source work started before the 202 was sent"
         )
         self.observed_rows.append(deepcopy(self.database.source_row))
-        return [canonical_listing("RM-1"), canonical_listing("RM-2")]
+        return SourceRunResult(
+            listings=[canonical_listing("RM-1"), canonical_listing("RM-2")],
+            source_complete=True,
+        )
 
     async def fetch_listing(self, listing_id: str) -> CanonicalListing:
         raise AssertionError(f"full run fetched individual listing {listing_id!r}")
@@ -298,6 +301,8 @@ def test_successful_run_claims_submits_once_and_records_success(
     assert submission.body == {
         "contract_version": 1,
         "batch_reference": accepted["batch_reference"],
+        "source": "rightmove",
+        "source_complete": True,
         "listings": [
             canonical_listing("RM-1").model_dump(mode="json", exclude_none=False),
             canonical_listing("RM-2").model_dump(mode="json", exclude_none=False),

@@ -26,13 +26,8 @@ logger = logging.getLogger(__name__)
 
 _SAFE_SOURCE_FAILURE = "Source execution failed"
 _SAFE_NOT_INTEGRATED_FAILURE = "Source scraper is not integrated"
-_SAFE_NO_LISTINGS_FAILURE = "Source returned no usable canonical listings"
 _SAFE_PPR_FAILURE = "PPR ingestion request failed"
 _SAFE_INVALID_PPR_RESPONSE = "PPR returned an invalid ingestion response"
-
-
-class NoUsableCanonicalListingsError(ValueError):
-    """A full source run completed without anything safe to submit."""
 
 
 class RunStatusDatabase(Protocol):
@@ -152,16 +147,14 @@ async def run_claimed_source(
         source.slug,
     )
     try:
-        listings = await source.scrape_all()
-        if not listings:
-            raise NoUsableCanonicalListingsError(
-                "A full source run returned no canonical listings"
-            )
+        result = await source.scrape_all()
 
         batch = IngestionBatchV1(
             contract_version=INGESTION_CONTRACT_VERSION,
             batch_reference=batch_reference,
-            listings=listings,
+            source=source.slug,
+            source_complete=result.source_complete,
+            listings=result.listings,
         )
     except Exception as error:
         logger.exception(
@@ -178,10 +171,12 @@ async def run_claimed_source(
         return
 
     logger.info(
-        "PPR submission started [batch_reference=%s source=%s listing_count=%d]",
+        "PPR submission started "
+        "[batch_reference=%s source=%s source_complete=%s listing_count=%d]",
         batch_reference,
         source.slug,
-        len(listings),
+        result.source_complete,
+        len(result.listings),
     )
     try:
         acceptance = await ingestion_client.submit_batch(batch)
@@ -207,7 +202,7 @@ async def run_claimed_source(
         batch_reference,
         source.slug,
         acceptance.ingestion_run_id,
-        len(listings),
+        len(result.listings),
         acceptance.inserted_count,
         acceptance.updated_count,
         acceptance.unchanged_count,
@@ -219,7 +214,7 @@ async def run_claimed_source(
         await database.complete_source_success(
             source.slug,
             completed_at,
-            submitted_count=len(listings),
+            submitted_count=len(result.listings),
             inserted_count=acceptance.inserted_count,
             updated_count=acceptance.updated_count,
             unchanged_count=acceptance.unchanged_count,
@@ -261,8 +256,6 @@ def _safe_source_failure(error: Exception) -> str:
     """Classify a source failure without copying exception data to storage."""
     if isinstance(error, SourceNotIntegratedError):
         return _SAFE_NOT_INTEGRATED_FAILURE
-    if isinstance(error, NoUsableCanonicalListingsError):
-        return _SAFE_NO_LISTINGS_FAILURE
     return _SAFE_SOURCE_FAILURE
 
 

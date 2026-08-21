@@ -5,7 +5,13 @@ import pytest
 from ppr_scraper.app import ApplicationDependencies
 from ppr_scraper.config import Settings
 from ppr_scraper.contracts import CanonicalListing
-from ppr_scraper.sources import SOURCE_REGISTRY, RegisteredSource, lsh, rightmove
+from ppr_scraper.sources import (
+    SOURCE_REGISTRY,
+    RegisteredSource,
+    SourceRunResult,
+    lsh,
+    rightmove,
+)
 from ppr_scraper.sources.errors import SourceListingNotFoundError
 
 
@@ -45,8 +51,11 @@ def fake_listing(source_listing_id: str) -> CanonicalListing:
 class FakeSource:
     fetched_ids: list[str] = field(default_factory=list)
 
-    async def scrape_all(self) -> list[CanonicalListing]:
-        return [fake_listing("first"), fake_listing("second")]
+    async def scrape_all(self) -> SourceRunResult:
+        return SourceRunResult(
+            listings=[fake_listing("first"), fake_listing("second")],
+            source_complete=True,
+        )
 
     async def fetch_listing(self, listing_id: str) -> CanonicalListing:
         self.fetched_ids.append(listing_id)
@@ -62,10 +71,14 @@ async def test_generic_fake_uses_the_registered_source_interface() -> None:
         fetch_listing=implementation.fetch_listing,
     )
 
-    listings = await source.scrape_all()
+    result = await source.scrape_all()
     fetched = await source.fetch_listing("requested-listing")
 
-    assert [listing.source_listing_id for listing in listings] == ["first", "second"]
+    assert [listing.source_listing_id for listing in result.listings] == [
+        "first",
+        "second",
+    ]
+    assert result.source_complete is True
     assert fetched.source_listing_id == "requested-listing"
     assert implementation.fetched_ids == ["requested-listing"]
 

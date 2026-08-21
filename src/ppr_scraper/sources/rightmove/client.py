@@ -39,12 +39,12 @@ class RightmoveClient:
     def __init__(self, fetch_page: PageFetcher | None = None) -> None:
         self._fetch_page = fetch_page or AsyncFetcher.get
 
-    async def discover_candidates(self) -> list[ListingCandidate]:
+    async def discover_candidates(self) -> tuple[list[ListingCandidate], bool]:
         """Discover unique listings across every configured location.
 
         A failure in one location is logged and does not discard listings from
-        other locations.  If every location fails, the source is considered
-        inaccessible.
+        other locations. The boolean reports whether every configured location
+        succeeded. If every location fails, the source is considered inaccessible.
         """
         candidates_by_id: dict[str, ListingCandidate] = {}
         successful_locations = 0
@@ -76,7 +76,8 @@ class RightmoveClient:
         if successful_locations == 0:
             raise SourceUpstreamError("Every configured Rightmove location failed")
 
-        return list(candidates_by_id.values())
+        source_complete = successful_locations == len(config.LOCATION_REGIONS)
+        return list(candidates_by_id.values()), source_complete
 
     async def fetch_listing(
         self,

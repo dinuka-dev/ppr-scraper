@@ -11,13 +11,14 @@ from ppr_scraper.sources.rightmove import config
 from ppr_scraper.sources.rightmove.client import RightmoveClient
 from ppr_scraper.sources.rightmove.mapping import is_sector_candidate, map_listing
 from ppr_scraper.sources.rightmove.models import ListingCandidate
+from ppr_scraper.sources.types import SourceRunResult
 
 __all__ = ["fetch_listing", "scrape_all"]
 
 logger = logging.getLogger(__name__)
 
 
-async def scrape_all() -> list[CanonicalListing]:
+async def scrape_all() -> SourceRunResult:
     """Run the complete configured Rightmove scrape.
 
     Discovery failures are handled per location by ``RightmoveClient``.  Detail
@@ -28,7 +29,7 @@ async def scrape_all() -> list[CanonicalListing]:
         SourceUpstreamError: Rightmove cannot be accessed or interpreted.
     """
     client = RightmoveClient()
-    discovered = await client.discover_candidates()
+    discovered, discovery_complete = await client.discover_candidates()
     candidates = [
         candidate for candidate in discovered if is_sector_candidate(candidate.summary)
     ]
@@ -82,7 +83,10 @@ async def scrape_all() -> list[CanonicalListing]:
         len(listings),
         len(candidates) - len(listings),
     )
-    return listings
+    return SourceRunResult(
+        listings=listings,
+        source_complete=discovery_complete and not failures,
+    )
 
 
 async def fetch_listing(listing_id: str) -> CanonicalListing:

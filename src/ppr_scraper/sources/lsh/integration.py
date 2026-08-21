@@ -11,13 +11,14 @@ from ppr_scraper.sources.lsh import config
 from ppr_scraper.sources.lsh.client import LshClient
 from ppr_scraper.sources.lsh.mapping import map_listing
 from ppr_scraper.sources.lsh.models import ListingCandidate
+from ppr_scraper.sources.types import SourceRunResult
 
 __all__ = ["fetch_listing", "scrape_all"]
 
 logger = logging.getLogger(__name__)
 
 
-async def scrape_all(client: LshClient | None = None) -> list[CanonicalListing]:
+async def scrape_all(client: LshClient | None = None) -> SourceRunResult:
     """Return one complete configured LSH scrape as canonical listings.
 
     Discovery failures are handled per location.  Detail pages are fetched with
@@ -29,7 +30,7 @@ async def scrape_all(client: LshClient | None = None) -> list[CanonicalListing]:
         SourceUpstreamError: LSH cannot be accessed or interpreted.
     """
     lsh = client or LshClient()
-    candidates = await lsh.search_candidates()
+    candidates, discovery_complete = await lsh.search_candidates()
     updated_at_by_id = await _load_sitemap_timestamps(lsh)
 
     logger.info(
@@ -90,7 +91,10 @@ async def scrape_all(client: LshClient | None = None) -> list[CanonicalListing]:
         len(listings),
         len(candidates) - len(listings),
     )
-    return listings
+    return SourceRunResult(
+        listings=listings,
+        source_complete=discovery_complete and not failures,
+    )
 
 
 async def fetch_listing(

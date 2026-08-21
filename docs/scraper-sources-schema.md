@@ -199,7 +199,6 @@ Only these bounded categories are stored and returned for normal run failures:
 
 - `Source execution failed`
 - `Source scraper is not integrated`
-- `Source returned no usable canonical listings`
 - `PPR ingestion request failed`
 - `PPR returned an invalid ingestion response`
 

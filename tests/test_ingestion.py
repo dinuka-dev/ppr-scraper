@@ -17,6 +17,8 @@ def ingestion_batch() -> IngestionBatchV1:
     return IngestionBatchV1(
         contract_version=1,
         batch_reference="rightmove-accepted-batch",
+        source="rightmove",
+        source_complete=False,
         listings=[
             CanonicalListing(
                 source="rightmove",

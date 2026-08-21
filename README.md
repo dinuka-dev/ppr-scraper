@@ -93,16 +93,16 @@ validation `rejected_count`. For a replay, `imported` is the acknowledged
 `property_count`; the rejection count remains null because the replay response
 does not restate the original validation outcome. Listing-level rejection
 details may accompany an accepted new-batch acknowledgement without failing the
-run. Empty source results, source failures, non-2xx PPR responses, transport
-failures, and malformed acknowledgements return the source to idle and record a
-short safe failure category. Whole runs and ingestion requests are attempted
-once without automatic retry. Run work is not durable and does not survive a
-service restart.
+run. A fully successful empty result is submitted as a complete source snapshot.
+Source failures, non-2xx PPR responses, transport failures, and malformed
+acknowledgements return the source to idle and record a short safe failure
+category. Whole runs and ingestion requests are attempted once without automatic
+retry. Run work is not durable and does not survive a service restart.
 
 The stored normal-run failure categories are `Source execution failed`,
-`Source scraper is not integrated`, `Source returned no usable canonical
-listings`, `PPR ingestion request failed`, and `PPR returned an invalid
-ingestion response`. A failure replaces the previous completed result, keeps
+`Source scraper is not integrated`, `PPR ingestion request failed`, and
+`PPR returned an invalid ingestion response`. A failure replaces the previous
+completed result, keeps
 the current attempt's timestamps and batch reference, and clears older success
 counts and property-batch identity. Detailed diagnostics remain only in
 batch-correlated service logs. After the source returns to idle, recovery is a
@@ -331,21 +331,22 @@ rather than by loosening the isolation.
 
 Every coded source is registered with two asynchronous operations:
 
-- `scrape_all() -> list[CanonicalListing]` returns the usable canonical results
-  from one complete configured source scrape.
+- `scrape_all() -> SourceRunResult` returns the usable canonical results and
+  whether every membership-affecting operation succeeded.
 - `fetch_listing(listing_id: str) -> CanonicalListing` fetches one stable source
   listing ID without importing it.
 
 The source owns source-specific configuration, discovery, retrieval, parsing,
 first-occurrence source-listing-ID deduplication, individual-listing best effort,
-and adaptation to the canonical contract. When individual listings fail, the
-source logs their count and returns the usable canonical subset; returning no
-usable listings fails the full run without sending an empty batch. Shared
-orchestration owns source status, batch references and envelopes, PPR submission,
-safe persistent failure categories, and overall run outcome. Technical exceptions
-and tracebacks remain in batch-correlated application logs, while the database
-error excludes exception text, credentials, request headers, canonical batches,
-source payloads, and upstream HTML.
+and adaptation to the canonical contract. When individual discovery or detail
+operations fail, the source logs their count, returns the usable canonical
+subset, and marks the snapshot incomplete. Intentional catalogue filters do not
+make the snapshot incomplete. Shared orchestration owns source status, batch
+references and envelopes, PPR submission, safe persistent failure categories,
+and overall run outcome. Technical exceptions and tracebacks remain in
+batch-correlated application logs, while the database error excludes exception
+text, credentials, request headers, canonical batches, source payloads, and
+upstream HTML.
 
 Rightmove's only public connection points are the `scrape_all` and
 `fetch_listing` operations exported by the `sources/rightmove/` package. The

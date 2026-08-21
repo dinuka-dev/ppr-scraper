@@ -13,7 +13,7 @@ from ppr_scraper.config import Settings
 from ppr_scraper.contracts import CanonicalListing, IngestionBatchV1
 from ppr_scraper.database import SourceRunClaim
 from ppr_scraper.ingestion import PprIngestionAcceptance
-from ppr_scraper.sources import RegisteredSource
+from ppr_scraper.sources import RegisteredSource, SourceRunResult
 
 AUTHORIZATION = {"Authorization": "Bearer inbound-test-token"}
 
@@ -157,9 +157,12 @@ class RecordingSource:
     slug: str
     calls: int = 0
 
-    async def scrape_all(self) -> list[CanonicalListing]:
+    async def scrape_all(self) -> SourceRunResult:
         self.calls += 1
-        return [canonical_listing(self.slug)]
+        return SourceRunResult(
+            listings=[canonical_listing(self.slug)],
+            source_complete=True,
+        )
 
     async def fetch_listing(self, _: str) -> CanonicalListing:
         raise AssertionError("full run used listing inspection")
@@ -220,6 +223,8 @@ def test_generic_and_rightmove_compatibility_paths_share_start_behavior() -> Non
         "rightmove-accepted",
         "lsh-accepted",
     ]
+    assert [batch.source for batch in ingestion.batches] == ["rightmove", "lsh"]
+    assert all(batch.source_complete for batch in ingestion.batches)
 
 
 def test_concurrent_public_starts_have_one_winner_and_schedule_once() -> None:

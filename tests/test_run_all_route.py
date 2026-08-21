@@ -20,7 +20,7 @@ from ppr_scraper.database import (
 )
 from ppr_scraper.ingestion import PprIngestionAcceptance
 from ppr_scraper.orchestration import reserve_and_schedule_all_sources
-from ppr_scraper.sources import RegisteredSource
+from ppr_scraper.sources import RegisteredSource, SourceRunResult
 
 RUN_ALL_PATH = "/v1/scrapers/run-all"
 AUTHORIZATION = {"Authorization": "Bearer inbound-test-token"}
@@ -207,7 +207,7 @@ class ScriptedSource:
     observed_rows: list[dict[str, dict[str, object]]] = field(default_factory=list)
     competing_claim_results: list[bool] = field(default_factory=list)
 
-    async def scrape_all(self) -> list[CanonicalListing]:
+    async def scrape_all(self) -> SourceRunResult:
         assert self.response_sent.is_set(), "source work began before the HTTP 202"
         self.calls += 1
         self.execution_events.append(f"start:{self.slug}")
@@ -218,7 +218,10 @@ class ScriptedSource:
         self.execution_events.append(f"end:{self.slug}")
         if self.error is not None:
             raise self.error
-        return [canonical_listing(self.slug)]
+        return SourceRunResult(
+            listings=[canonical_listing(self.slug)],
+            source_complete=True,
+        )
 
     async def fetch_listing(self, listing_id: str) -> CanonicalListing:
         raise AssertionError(f"run-all fetched individual listing {listing_id!r}")
@@ -364,6 +367,11 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
         "rightmove",
         "lsh",
     ]
+    assert [batch.source for batch in ingestion_client.submissions] == [
+        "rightmove",
+        "lsh",
+    ]
+    assert all(batch.source_complete for batch in ingestion_client.submissions)
 
 
 def test_run_all_continues_after_one_reserved_source_fails() -> None:

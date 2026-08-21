@@ -8,18 +8,19 @@ this module as the integration grows.
 
 from ppr_scraper.contracts import CanonicalListing
 from ppr_scraper.sources.errors import SourceNotIntegratedError
+from ppr_scraper.sources.types import SourceRunResult
 
 __all__ = ["fetch_listing", "scrape_all"]
 
 
-async def scrape_all() -> list[CanonicalListing]:
+async def scrape_all() -> SourceRunResult:
     """Return one complete configured Rightmove scrape as canonical listings.
 
     The connected implementation owns Rightmove configuration, discovery,
     pagination and retrieval; first-occurrence source-listing-ID deduplication;
     individual-listing best effort; and canonical adaptation. It must return
-    listings only. Shared orchestration constructs and submits the versioned
-    batch and owns status and overall failure handling.
+    listings and snapshot completeness. Shared orchestration constructs and
+    submits the versioned batch and owns status and overall failure handling.
 
     Raises:
         SourceUpstreamError: Rightmove cannot be accessed or interpreted.

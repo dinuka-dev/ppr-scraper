@@ -265,7 +265,8 @@ async def test_scrape_all_searches_every_location_and_keeps_first_sightings() ->
         },
     )
 
-    listings = await integration.scrape_all(LshClient(fetch_page))
+    result = await integration.scrape_all(LshClient(fetch_page))
+    listings = result.listings
 
     by_id = {listing.source_listing_id: listing for listing in listings}
     assert sorted(by_id) == ["2049672", "2051805"]
@@ -303,6 +304,7 @@ async def test_scrape_all_searches_every_location_and_keeps_first_sightings() ->
     # The duplicate sighting costs no second detail request.
     detail_requests = [url for url, _ in calls if url in {DETAIL_URL, SHORT_DETAIL_URL}]
     assert sorted(detail_requests) == sorted({DETAIL_URL, SHORT_DETAIL_URL})
+    assert result.source_complete is True
 
 
 @pytest.mark.anyio
@@ -310,7 +312,7 @@ async def test_scrape_all_searches_every_location_and_keeps_first_sightings() ->
 async def test_scrape_all_posts_the_configured_search_form_per_location() -> None:
     fetch_page, calls, _ = run_fetcher()
 
-    await integration.scrape_all(LshClient(fetch_page))
+    result = await integration.scrape_all(LshClient(fetch_page))
 
     searches = [kwargs for url, kwargs in calls if url == config.SEARCH_URL]
     assert len(searches) == len(config.LOCATIONS)
@@ -328,6 +330,8 @@ async def test_scrape_all_posts_the_configured_search_form_per_location() -> Non
     assert london["PropertyPage"] == "1"
     assert london["PropertyResultsPerPage"] == str(config.SEARCH_RESULTS_PER_PAGE)
     assert "AllPropertyGroups[]" in london
+    assert result.listings == []
+    assert result.source_complete is True
 
 
 @pytest.mark.anyio
@@ -353,7 +357,10 @@ async def test_scrape_all_rejects_out_of_scope_listings(
         detail_pages={DETAIL_URL: detail},
     )
 
-    assert await integration.scrape_all(LshClient(fetch_page)) == []
+    result = await integration.scrape_all(LshClient(fetch_page))
+
+    assert result.listings == []
+    assert result.source_complete is True
 
 
 @pytest.mark.anyio
@@ -368,7 +375,10 @@ async def test_scrape_all_rejects_to_let_overview_labels() -> None:
         detail_pages={DETAIL_URL: detail},
     )
 
-    assert await integration.scrape_all(LshClient(fetch_page)) == []
+    result = await integration.scrape_all(LshClient(fetch_page))
+
+    assert result.listings == []
+    assert result.source_complete is True
 
 
 @pytest.mark.anyio
@@ -384,9 +394,10 @@ async def test_scrape_all_skips_an_unrecognised_availability_caption() -> None:
         },
     )
 
-    listings = await integration.scrape_all(LshClient(fetch_page))
+    result = await integration.scrape_all(LshClient(fetch_page))
 
-    assert [listing.source_listing_id for listing in listings] == ["2049672"]
+    assert [listing.source_listing_id for listing in result.listings] == ["2049672"]
+    assert result.source_complete is True
 
 
 @pytest.mark.anyio
@@ -401,9 +412,10 @@ async def test_one_failing_location_keeps_the_listings_of_the_others() -> None:
         failing_locations=frozenset({"London"}),
     )
 
-    listings = await integration.scrape_all(LshClient(fetch_page))
+    result = await integration.scrape_all(LshClient(fetch_page))
 
-    assert [listing.source_listing_id for listing in listings] == ["2049672"]
+    assert [listing.source_listing_id for listing in result.listings] == ["2049672"]
+    assert result.source_complete is False
 
 
 @pytest.mark.anyio
@@ -431,9 +443,10 @@ async def test_one_failing_detail_page_keeps_the_rest_of_the_run() -> None:
         detail_statuses={DETAIL_URL: 503},
     )
 
-    listings = await integration.scrape_all(LshClient(fetch_page))
+    result = await integration.scrape_all(LshClient(fetch_page))
 
-    assert [listing.source_listing_id for listing in listings] == ["2049672"]
+    assert [listing.source_listing_id for listing in result.listings] == ["2049672"]
+    assert result.source_complete is False
 
 
 @pytest.mark.anyio
@@ -462,9 +475,10 @@ async def test_detail_requests_stay_within_the_configured_concurrency() -> None:
         detail_pages={url: detail_variant() for url in listing_urls},
     )
 
-    listings = await integration.scrape_all(LshClient(fetch_page))
+    result = await integration.scrape_all(LshClient(fetch_page))
 
-    assert len(listings) == len(listing_urls)
+    assert len(result.listings) == len(listing_urls)
+    assert result.source_complete is True
     assert concurrency["peak"] == config.DETAIL_FETCH_CONCURRENCY
 
 
@@ -484,9 +498,10 @@ async def test_a_repeated_postcode_is_looked_up_once_while_fetching() -> None:
         postcode_result="Braintree",
     )
 
-    listings = await integration.scrape_all(LshClient(fetch_page))
+    result = await integration.scrape_all(LshClient(fetch_page))
 
-    assert {listing.local_authority for listing in listings} == {"Braintree"}
+    assert {listing.local_authority for listing in result.listings} == {"Braintree"}
+    assert result.source_complete is True
     postcode_calls = [
         url for url, _ in calls if url.startswith(config.POSTCODE_LOOKUP_URL)
     ]
@@ -502,9 +517,10 @@ async def test_a_sitemap_failure_leaves_the_timestamp_empty_without_failing() ->
         sitemap_status=503,
     )
 
-    listings = await integration.scrape_all(LshClient(fetch_page))
+    result = await integration.scrape_all(LshClient(fetch_page))
 
-    assert [listing.source_updated_at for listing in listings] == [None]
+    assert [listing.source_updated_at for listing in result.listings] == [None]
+    assert result.source_complete is True
     assert [url for url, _ in calls].count(config.SITEMAP_URL) == 1
 
 

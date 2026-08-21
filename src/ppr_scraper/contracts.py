@@ -164,10 +164,12 @@ class CanonicalListing(ContractModel):
 
 
 class IngestionBatchV1(ContractModel):
-    """One complete source run submitted to PPR in a single request."""
+    """One full-source run submitted to PPR in a single request."""
 
     contract_version: Literal[1]
     batch_reference: str
+    source: SourceSlug
+    source_complete: bool
     listings: list[CanonicalListing]
 
     @field_validator("batch_reference")

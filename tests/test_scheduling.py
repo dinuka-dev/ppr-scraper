@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from ppr_scraper.contracts import IngestionBatchV1
 from ppr_scraper.database import (
     AttemptOrigin,
     DailyScheduleRecord,
@@ -14,13 +15,14 @@ from ppr_scraper.database import (
     SourceReservationResult,
     SourceRunClaim,
 )
+from ppr_scraper.ingestion import PprIngestionAcceptance
 from ppr_scraper.scheduling import (
     SCHEDULER_INTERVAL_SECONDS,
     check_daily_schedule_once,
     next_daily_occurrence,
     run_daily_scheduler,
 )
-from ppr_scraper.sources import RegisteredSource
+from ppr_scraper.sources import RegisteredSource, SourceRunResult
 
 
 @dataclass
@@ -94,8 +96,14 @@ class RecordingSchedulerDatabase:
             reserved_runs=tuple(reserved_runs),
         )
 
-    async def complete_source_success(self, *_: object, **__: object) -> None:
-        raise AssertionError("The empty test sources cannot complete successfully")
+    async def complete_source_success(
+        self,
+        source_name: str,
+        *_: object,
+        **__: object,
+    ) -> None:
+        self.rows[source_name]["status"] = "idle"
+        self.completion_order.append(source_name)
 
     async def complete_source_failure(
         self,
@@ -112,6 +120,28 @@ class RecordingSchedulerDatabase:
 class UnusedIngestionClient:
     async def submit_batch(self, batch: object) -> None:
         raise AssertionError(f"Unexpected ingestion submission: {batch!r}")
+
+    async def close(self) -> None:
+        pass
+
+
+@dataclass
+class RecordingIngestionClient:
+    batches: list[IngestionBatchV1] = field(default_factory=list)
+
+    async def submit_batch(self, batch: IngestionBatchV1) -> PprIngestionAcceptance:
+        self.batches.append(batch)
+        return PprIngestionAcceptance(
+            status="accepted",
+            ingestion_run_id=len(self.batches),
+            batch_reference=batch.batch_reference,
+            replayed=False,
+            received_count=len(batch.listings),
+            inserted_count=0,
+            updated_count=0,
+            unchanged_count=len(batch.listings),
+            rejected_count=0,
+        )
 
     async def close(self) -> None:
         pass
@@ -146,12 +176,12 @@ def registered_sources(
     result: dict[str, RegisteredSource] = {}
     for source_name in source_names:
 
-        async def scrape(name: str = source_name) -> list:
+        async def scrape(name: str = source_name) -> SourceRunResult:
             assert database.schedule.latest_occurrence is not None
             execution_order.append(name)
             if name == "first":
                 raise RuntimeError("private source failure")
-            return []
+            return SourceRunResult(listings=[], source_complete=True)
 
         async def fetch(_: str):
             raise AssertionError("The scheduler must run complete sources")
@@ -300,20 +330,21 @@ async def test_due_check_claims_once_records_acceptance_and_runs_in_order() -> N
     execution_order: list[str] = []
     executions = []
     sources = registered_sources(database, execution_order, *database.rows)
+    ingestion_client = RecordingIngestionClient()
 
     accepted, repeated = await asyncio.gather(
         check_daily_schedule_once(
             checked_at=CHECKED_AT,
             sources=sources,
             database=database,
-            ingestion_client=UnusedIngestionClient(),
+            ingestion_client=ingestion_client,
             schedule_execution=executions.append,
         ),
         check_daily_schedule_once(
             checked_at=CHECKED_AT,
             sources=sources,
             database=database,
-            ingestion_client=UnusedIngestionClient(),
+            ingestion_client=ingestion_client,
             schedule_execution=executions.append,
         ),
     )
@@ -338,6 +369,10 @@ async def test_due_check_claims_once_records_acceptance_and_runs_in_order() -> N
     await executions[0]()
     assert execution_order == ["first", "last"]
     assert database.completion_order == ["first", "last"]
+    assert len(ingestion_client.batches) == 1
+    assert ingestion_client.batches[0].source == "last"
+    assert ingestion_client.batches[0].source_complete is True
+    assert ingestion_client.batches[0].listings == []
 
 
 @pytest.mark.anyio

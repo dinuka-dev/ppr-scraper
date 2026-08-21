@@ -22,7 +22,7 @@ from ppr_scraper.app import ApplicationDependencies, create_app
 from ppr_scraper.config import Settings
 from ppr_scraper.contracts import CanonicalListing
 from ppr_scraper.ingestion import HttpPprIngestionClient
-from ppr_scraper.sources import SOURCE_REGISTRY, RegisteredSource
+from ppr_scraper.sources import SOURCE_REGISTRY, RegisteredSource, SourceRunResult
 from ppr_scraper.sources.errors import SourceUpstreamError
 
 RUN_PATH = "/v1/scrapers/rightmove/run"
@@ -147,17 +147,21 @@ class RecordingDatabase:
 class ScriptedSource:
     actions: list[list[CanonicalListing] | Exception]
     database: RecordingDatabase | None = None
+    source_complete: bool = True
     calls: int = 0
     observed_rows: list[dict[str, object]] = field(default_factory=list)
 
-    async def scrape_all(self) -> list[CanonicalListing]:
+    async def scrape_all(self) -> SourceRunResult:
         self.calls += 1
         if self.database is not None:
             self.observed_rows.append(deepcopy(self.database.source_row))
         action = self.actions.pop(0)
         if isinstance(action, Exception):
             raise action
-        return action
+        return SourceRunResult(
+            listings=action,
+            source_complete=self.source_complete,
+        )
 
     async def fetch_listing(self, listing_id: str) -> CanonicalListing:
         raise AssertionError(f"full run fetched listing {listing_id!r}")
@@ -291,29 +295,64 @@ def test_source_failures_record_safe_outcomes_without_ppr_submission(
         assert sensitive_value not in persisted_error
 
 
-def test_zero_listing_run_fails_without_sending_an_empty_batch() -> None:
+def test_complete_zero_listing_run_submits_an_empty_snapshot() -> None:
     database = RecordingDatabase()
     source = ScriptedSource(actions=[[]])
-    requests: list[Request] = []
+    submissions: list[dict[str, object]] = []
 
-    def unexpected_submission(request: Request) -> Response:
-        requests.append(request)
-        return Response(202, json={"status": "accepted"})
+    def accept_empty_snapshot(request: Request) -> Response:
+        submissions.append(json.loads(request.content))
+        return accepted_response(request)
 
     trigger_run(
         run_app(
             source=source.registered(),
             database=database,
-            handler=unexpected_submission,
+            handler=accept_empty_snapshot,
         )
     )
 
-    assert requests == []
+    assert submissions == [
+        {
+            "contract_version": 1,
+            "batch_reference": submissions[0]["batch_reference"],
+            "source": "rightmove",
+            "source_complete": True,
+            "listings": [],
+        }
+    ]
     assert database.source_row["current_status"] == "idle"
-    assert database.source_row["last_run_status"] == "failed"
-    assert database.source_row["error"] == (
-        "Source returned no usable canonical listings"
+    assert database.source_row["last_run_status"] == "success"
+    assert database.source_row["error"] is None
+
+
+def test_partial_source_run_submits_usable_listings_as_incomplete() -> None:
+    database = RecordingDatabase()
+    source = ScriptedSource(
+        actions=[[canonical_listing()]],
+        source_complete=False,
     )
+    submissions: list[dict[str, object]] = []
+
+    def accept_partial_snapshot(request: Request) -> Response:
+        submissions.append(json.loads(request.content))
+        return accepted_response(request)
+
+    trigger_run(
+        run_app(
+            source=source.registered(),
+            database=database,
+            handler=accept_partial_snapshot,
+        )
+    )
+
+    assert len(submissions) == 1
+    assert submissions[0]["source"] == "rightmove"
+    assert submissions[0]["source_complete"] is False
+    submitted_listings = submissions[0]["listings"]
+    assert isinstance(submitted_listings, list)
+    assert len(submitted_listings) == 1
+    assert database.source_row["last_run_status"] == "success"
 
 
 def test_usable_subset_and_partial_ppr_rejection_succeed() -> None:

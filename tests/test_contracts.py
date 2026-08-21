@@ -44,12 +44,16 @@ def test_version_1_batch_serializes_the_canonical_wire_shape() -> None:
     batch = IngestionBatchV1(
         contract_version=1,
         batch_reference="example-source-20260810",
+        source="example-source",
+        source_complete=True,
         listings=[listing],
     )
 
     assert batch.model_dump(mode="json", exclude_none=False) == {
         "contract_version": 1,
         "batch_reference": "example-source-20260810",
+        "source": "example-source",
+        "source_complete": True,
         "listings": [
             {
                 "source": "example-source",
@@ -117,6 +121,8 @@ def test_contract_version_is_required_and_fixed_at_one() -> None:
         IngestionBatchV1(
             contract_version=2,
             batch_reference="unsupported-contract",
+            source="example-source",
+            source_complete=True,
             listings=[listing],
         )
 

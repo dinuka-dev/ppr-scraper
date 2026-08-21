@@ -388,12 +388,41 @@ async def test_client_discovers_first_occurrence_across_locations(
             return search_page(properties=[{"id": 1}, {"id": 2}])
         return search_page(properties=[{"id": 2}, {"id": 3}])
 
-    candidates = await RightmoveClient(fetch_page).discover_candidates()
+    candidates, source_complete = await RightmoveClient(
+        fetch_page
+    ).discover_candidates()
 
     assert [item.listing_id for item in candidates] == ["1", "2", "3"]
     assert candidates[1].region == "First Region"
+    assert source_complete is True
     assert all(kwargs["impersonate"] == "chrome" for _, kwargs in calls)
     assert all(kwargs["stealthy_headers"] is True for _, kwargs in calls)
+
+
+@pytest.mark.anyio
+async def test_client_reports_partial_location_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        config,
+        "LOCATION_REGIONS",
+        (("Failed", "First Region"), ("Successful", "Second Region")),
+    )
+    monkeypatch.setattr(config, "REQUEST_DELAY_SECONDS", 0)
+
+    async def fetch_page(url: str, **_: Any) -> FakePage:
+        if url.endswith("/Failed.html"):
+            return FakePage(status=503)
+        if url.endswith("/Successful.html"):
+            return search_page(location_identifier="REGION^2")
+        return search_page(properties=[])
+
+    candidates, source_complete = await RightmoveClient(
+        fetch_page
+    ).discover_candidates()
+
+    assert candidates == []
+    assert source_complete is False
 
 
 @pytest.mark.anyio
@@ -493,8 +522,10 @@ async def test_scrape_all_uses_adjustable_bounded_concurrency(
         current_requests = 0
         maximum_requests = 0
 
-        async def discover_candidates(self) -> list[ListingCandidate]:
-            return candidates
+        async def discover_candidates(
+            self,
+        ) -> tuple[list[ListingCandidate], bool]:
+            return candidates, True
 
         async def fetch_listing(self, listing_id: str) -> FetchedListing:
             self.current_requests += 1
@@ -510,9 +541,10 @@ async def test_scrape_all_uses_adjustable_bounded_concurrency(
     monkeypatch.setattr(integration, "RightmoveClient", lambda: fake_client)
     monkeypatch.setattr(config, "MAX_CONCURRENT_DETAIL_REQUESTS", 2)
 
-    listings = await integration.scrape_all()
+    result = await integration.scrape_all()
 
-    assert len(listings) == 6
+    assert len(result.listings) == 6
+    assert result.source_complete is True
     assert fake_client.maximum_requests == 2
 
 
@@ -521,8 +553,10 @@ async def test_scrape_all_keeps_usable_listings_after_one_detail_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class FakeClient:
-        async def discover_candidates(self) -> list[ListingCandidate]:
-            return [candidate("1"), candidate("2")]
+        async def discover_candidates(
+            self,
+        ) -> tuple[list[ListingCandidate], bool]:
+            return [candidate("1"), candidate("2")], True
 
         async def fetch_listing(self, listing_id: str) -> FetchedListing:
             if listing_id == "1":
@@ -531,6 +565,49 @@ async def test_scrape_all_keeps_usable_listings_after_one_detail_failure(
 
     monkeypatch.setattr(integration, "RightmoveClient", FakeClient)
 
-    listings = await integration.scrape_all()
+    result = await integration.scrape_all()
 
-    assert [listing.source_listing_id for listing in listings] == ["2"]
+    assert [listing.source_listing_id for listing in result.listings] == ["2"]
+    assert result.source_complete is False
+
+
+@pytest.mark.anyio
+async def test_scrape_all_reports_partial_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeClient:
+        async def discover_candidates(
+            self,
+        ) -> tuple[list[ListingCandidate], bool]:
+            return [candidate("1")], False
+
+        async def fetch_listing(self, listing_id: str) -> FetchedListing:
+            return fetched_listing(listing_id=listing_id)
+
+    monkeypatch.setattr(integration, "RightmoveClient", FakeClient)
+
+    result = await integration.scrape_all()
+
+    assert [listing.source_listing_id for listing in result.listings] == ["1"]
+    assert result.source_complete is False
+
+
+@pytest.mark.anyio
+async def test_scrape_all_reports_filtered_and_empty_runs_as_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeClient:
+        async def discover_candidates(
+            self,
+        ) -> tuple[list[ListingCandidate], bool]:
+            return [candidate("1", property_sub_type="Retail Shop")], True
+
+        async def fetch_listing(self, listing_id: str) -> FetchedListing:
+            raise AssertionError(f"filtered candidate was fetched: {listing_id}")
+
+    monkeypatch.setattr(integration, "RightmoveClient", FakeClient)
+
+    result = await integration.scrape_all()
+
+    assert result.listings == []
+    assert result.source_complete is True
