@@ -1,0 +1,35 @@
+{
+  "version": {
+    "version_id": "55d065ce-a878-11f1-9954-0242ac110002",
+    "allsop_lotid": "d6020ffe-7137-11f1-b818-0242ac110002",
+    "allsop_auctionid": "15cddc4c-34b8-11f1-99af-0242ac110002",
+    "allsop_name": "C261001 041",
+    "allsop_lotstatus": "Available",
+    "lot_type": "commercial",
+    "allsop_propertyaddress1": "High Street",
+    "allsop_propertytown": "Guildford",
+    "allsop_propertycounty": "Surrey",
+    "allsop_propertypostcode": "GU1 3EL",
+    "allsop_propertytenure": "Freehold",
+    "allsop_propertybyline": "Freehold Office Investment",
+    "updated_at": "2026-09-04T14:50:13.000000Z",
+    "features": [
+      {
+        "type": "feature",
+        "key": "1",
+        "value": "Comprises offices arranged over the ground and first floors"
+      }
+    ],
+    "accommodation_bullets": [],
+    "description": [],
+    "lot": {
+      "allsop_lotid": "d6020ffe-7137-11f1-b818-0242ac110002",
+      "show_on_website": true,
+      "guide_price_lower": 1900000,
+      "guide_price_upper": null,
+      "guide_price_text": "£1.9M+",
+      "square_foot": 4838,
+      "updated_at": "2026-09-04T14:50:13.000000Z"
+    }
+  }
+}
