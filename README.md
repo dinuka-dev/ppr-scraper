@@ -8,8 +8,8 @@ listing inspection at the source boundary. It can also reserve and run every
 eligible coded source sequentially. The service owns one disabled-by-default
 UK-local daily schedule that authenticated clients can inspect and enable. A
 scheduler loop in the service process evaluates that schedule approximately
-once per minute. Completed Rightmove and LSH results are adapted to the
-canonical contract and submitted to PPR.
+once per minute. Completed Rightmove, LSH, and Allsop results are adapted to
+the canonical contract and submitted to PPR.
 
 ## Requirements
 
@@ -68,7 +68,7 @@ curl -X POST \
 ```
 
 Replace `{source}` with a slug returned by `GET /v1/scrapers`, such as
-`rightmove` or `lsh`. An eligible run is atomically reserved and returns `202`
+`rightmove`, `lsh`, or `allsop`. An eligible run is atomically reserved and returns `202`
 with the source slug, timezone-aware start time, and unique source-prefixed
 batch reference before source work executes in process. Unknown coded-source
 paths return `404`; disabled or already-running sources return `409`, and
@@ -234,9 +234,24 @@ uv run pytest -m live tests/test_lsh_live.py
 ```
 
 The LSH smoke test performs a real configured search, maps one returned detail
-page, and resolves the supplied listing ID through the sitemap. The normal test
-suite never makes a request to Rightmove, LSH, the LSH sitemap, or the postcode
-lookup service.
+page, and resolves the supplied listing ID through the sitemap.
+
+Run the opt-in live Allsop smoke test with a current lot UUID:
+
+```bash
+RUN_ALLSOP_LIVE=1 \
+ALLSOP_LIVE_LISTING_ID=161f0812-9afa-11f1-a66e-0242ac110002 \
+uv run pytest -m live tests/test_allsop_live.py
+```
+
+The Allsop smoke test fetches that UUID through the fetch-only operation and
+checks the source slug, the stable UUID listing identity, and that the mapped
+short public lot URL reaches a live Allsop page. It submits nothing to PPR.
+Adding `RUN_ALLSOP_LIVE_DISCOVERY=1` also searches the live commercial auction
+catalogue and requires every configured scope to succeed.
+
+The normal test suite never makes a request to Rightmove, LSH, the LSH sitemap,
+the postcode lookup service, or Allsop.
 
 ## Environment contract
 
@@ -307,6 +322,14 @@ Start one manual LSH run and check its counts before enabling any daily schedule
 Enabling `lsh` only makes it eligible for manual runs and run-all; scheduled
 scraping remains globally disabled until it is deliberately configured.
 
+Allsop follows the same gate. Startup registers `allsop` as a disabled row, so
+run the opt-in live Allsop smoke test against a current lot and then one manual
+run before enabling it:
+
+```sql
+UPDATE scraper_sources SET enabled = TRUE WHERE source_name = 'allsop';
+```
+
 The default test command remains network-isolated. The PostgreSQL
 reconciliation integration coverage is run explicitly against a database on
 which the test user may create temporary schemas:
@@ -365,6 +388,23 @@ sectors as Rightmove. Listings without a price or square-foot size are rejected.
 The sitemap supplies source update timestamps and ID-to-URL resolution; a
 postcode lookup enriches local authority when available, but either enrichment
 can be absent without failing a full scrape.
+
+Allsop is the third integrated source and exposes the same two operations from
+`sources/allsop/`. Full runs cover the commercial auction catalogue only;
+lease-only, private-treaty, and residential catalogues stay out of scope.
+Discovery runs the Greater London, national, and South East search scopes, pages
+each to its advertised total, keeps the first sighting of every lot UUID, and
+decides county membership from the detail payload rather than the search scope.
+Requests are sent one at a time with a delay, and timeouts, rate limits, and
+server faults get at most three attempts. The stable source listing ID is the
+lot UUID in `allsop_lotid`; the human-readable lot reference only builds the
+short public `lot-overview/lot/<reference>` page a reviewer inspects.
+
+Allsop is registered after Rightmove and LSH, so it appears in the source-status
+projection and runs through the existing per-source Run, run-all, and daily
+schedule with no Allsop-specific router, schedule model, or orchestration path.
+Its first-registration row is disabled: that is an operational safety gate, not
+an incomplete integration.
 
 The fixed full-run scope is £1,000,000–£7,000,000, no more than 30,000 square
 feet, across London, Essex, Hertfordshire, Berkshire, Buckinghamshire, Kent,

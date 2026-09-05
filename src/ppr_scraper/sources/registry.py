@@ -3,7 +3,7 @@
 from types import MappingProxyType
 from typing import Final
 
-from ppr_scraper.sources import lsh, rightmove
+from ppr_scraper.sources import allsop, lsh, rightmove
 from ppr_scraper.sources.types import RegisteredSource
 
 RIGHTMOVE_SOURCE: Final = RegisteredSource(
@@ -20,9 +20,17 @@ LSH_SOURCE: Final = RegisteredSource(
     name="LSH",
 )
 
+ALLSOP_SOURCE: Final = RegisteredSource(
+    slug="allsop",
+    scrape_all=allsop.scrape_all,
+    fetch_listing=allsop.fetch_listing,
+    name="Allsop",
+)
+
 SOURCE_REGISTRY: Final = MappingProxyType(
     {
         RIGHTMOVE_SOURCE.slug: RIGHTMOVE_SOURCE,
         LSH_SOURCE.slug: LSH_SOURCE,
+        ALLSOP_SOURCE.slug: ALLSOP_SOURCE,
     }
 )

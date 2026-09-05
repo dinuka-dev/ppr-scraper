@@ -347,6 +347,15 @@ async def test_scrape_all_posts_the_configured_search_form_per_location() -> Non
         ("size over the limit", detail_variant(size="45,000 sq ft")),
         ("no sector", detail_variant(types="Land", classifiable=False)),
     ],
+    ids=[
+        "to-let",
+        "no-price",
+        "price-under-floor",
+        "price-over-ceiling",
+        "no-size",
+        "size-over-limit",
+        "no-sector",
+    ],
 )
 async def test_scrape_all_rejects_out_of_scope_listings(
     reason: str,

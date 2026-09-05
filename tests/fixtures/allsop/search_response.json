@@ -1,0 +1,23 @@
+{
+  "data": {
+    "results": [
+      {
+        "allsop_lotid": "d6020ffe-7137-11f1-b818-0242ac110002",
+        "version_id": "55d065ce-a878-11f1-9954-0242ac110002",
+        "allsop_name": "C261001 041",
+        "reference": "C261001 041",
+        "allsop_lotstatus": "Available",
+        "lot_type": "commercial",
+        "catalogue_type": "commercial",
+        "allsop_propertytown": "Guildford",
+        "allsop_propertycounty": "Surrey",
+        "county": "Surrey",
+        "region": ["South East"],
+        "guide_price_text": "£1.9M+",
+        "sort_price": 1900000
+      }
+    ],
+    "total": 1
+  },
+  "search-uuid": "6b2f0f4a-a878-11f1-9c76-0242ac110002"
+}

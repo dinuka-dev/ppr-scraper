@@ -1,0 +1,20 @@
+{
+  "version": {
+    "version_id": "beeb2082-a6aa-11f1-8561-0242ac110002",
+    "allsop_lotid": "161f0812-9afa-11f1-a66e-0242ac110002",
+    "allsop_name": "R260917 168",
+    "allsop_lotstatus": "Available",
+    "allsop_propertyaddress1": "Harold Road",
+    "allsop_propertytown": "London",
+    "allsop_propertypostcode": "NW10 7BG",
+    "allsop_propertytenure": "Freehold",
+    "lot_type": "residential",
+    "lot": {
+      "show_on_website": true,
+      "guide_price_lower": 160000,
+      "guide_price_upper": null,
+      "guide_price_text": "£160,000+",
+      "square_foot": 973
+    }
+  }
+}
