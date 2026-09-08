@@ -8,8 +8,9 @@ listing inspection at the source boundary. It can also reserve and run every
 eligible coded source sequentially. The service owns one disabled-by-default
 UK-local daily schedule that authenticated clients can inspect and enable. A
 scheduler loop in the service process evaluates that schedule approximately
-once per minute. Completed Rightmove, LSH, and Allsop results are adapted to
-the canonical contract and submitted to PPR.
+once per minute. Completed Rightmove, LSH, Allsop, and Savills results are
+adapted to the canonical contract and submitted to PPR. Savills is the fourth
+integrated source.
 
 ## Requirements
 
@@ -67,8 +68,10 @@ curl -X POST \
   http://127.0.0.1:8000/v1/scrapers/{source}/run
 ```
 
-Replace `{source}` with a slug returned by `GET /v1/scrapers`, such as
-`rightmove`, `lsh`, or `allsop`. An eligible run is atomically reserved and returns `202`
+Replace `{source}` with a slug returned by `GET /v1/scrapers`: `rightmove`,
+`lsh`, `allsop`, or `savills`. These are the valid slugs for source status,
+fetch-only listing inspection, per-source Run, run-all, and daily scheduling.
+An eligible run is atomically reserved and returns `202`
 with the source slug, timezone-aware start time, and unique source-prefixed
 batch reference before source work executes in process. Unknown coded-source
 paths return `404`; disabled or already-running sources return `409`, and
@@ -250,8 +253,41 @@ short public lot URL reaches a live Allsop page. It submits nothing to PPR.
 Adding `RUN_ALLSOP_LIVE_DISCOVERY=1` also searches the live commercial auction
 catalogue and requires every configured scope to succeed.
 
+Run the opt-in live Savills fetch smoke test with a current UUID-style or
+`GB...` listing ID:
+
+```bash
+RUN_SAVILLS_LIVE=1 \
+SAVILLS_LIVE_LISTING_ID=GB0123S456789 \
+uv run pytest -m live tests/test_savills_live.py
+```
+
+The Savills smoke test calls only the public fetch-only source operation. It
+checks the normalized stable identity, revalidates the returned listing against
+the strict canonical model, and confirms that its absolute Savills detail URL
+is reachable. It does not submit to PPR, reserve a run, or read or change
+persisted source status. Use a current ID; the example is illustrative and is
+not expected to remain live.
+
+For the stronger, slower live discovery check, add the discovery opt-in:
+
+```bash
+RUN_SAVILLS_LIVE=1 \
+RUN_SAVILLS_LIVE_DISCOVERY=1 \
+SAVILLS_LIVE_LISTING_ID=GB0123S456789 \
+uv run pytest -m live tests/test_savills_live.py
+```
+
+This runs every configured location search and detail mapping through the
+public full-source operation, but does not submit the resulting snapshot. It
+requires discovery and detail retrieval to produce a complete snapshot and
+validates mapped eligible listings. If the complete live catalogue contains no
+eligible listing at that moment, the mapping assertion is reported as skipped;
+live listing counts are deliberately not fixed acceptance targets.
+
 The normal test suite never makes a request to Rightmove, LSH, the LSH sitemap,
-the postcode lookup service, or Allsop.
+the postcode lookup service, Allsop, or Savills. Live source tests are guarded
+by their explicit environment opt-ins and skip during ordinary test and CI runs.
 
 ## Environment contract
 
@@ -330,6 +366,26 @@ run before enabling it:
 UPDATE scraper_sources SET enabled = TRUE WHERE source_name = 'allsop';
 ```
 
+Savills follows the same disabled-first gate. Deployment must not enable it
+automatically or change an existing operator-owned `enabled` value. Use this
+sequence before production enablement:
+
+1. Run the opt-in live Savills fetch smoke test with a current listing ID. Run
+   the stronger live discovery check too when requested by the operator.
+2. Deploy and restart the service so startup reconciliation inserts the missing
+   `savills` row with the database default `enabled = FALSE`.
+3. Confirm the Savills card is present and disabled in the Scraper Control Room.
+4. Enable only Savills through the database-owned process:
+
+   ```sql
+   UPDATE scraper_sources SET enabled = TRUE WHERE source_name = 'savills';
+   ```
+
+5. Start one manual Savills run, then inspect its ingestion counts and concise
+   Savills run logs.
+6. Only after that run succeeds should Savills be allowed to participate in
+   run-all or the globally enabled daily schedule.
+
 The default test command remains network-isolated. The PostgreSQL
 reconciliation integration coverage is run explicitly against a database on
 which the test user may create temporary schemas:
@@ -406,6 +462,28 @@ schedule with no Allsop-specific router, schedule model, or orchestration path.
 Its first-registration row is disabled: that is an operational safety gate, not
 an incomplete integration.
 
+Savills is the fourth registered source and exposes the same two operations
+from `sources/savills/`. Its full-run searches London, Essex, Hertfordshire,
+Berkshire, Buckinghamshire, Kent, Surrey, and then the broad South East search.
+The exact post-detail gates are for-sale listings priced inclusively from
+£1,000,000 through £7,000,000, with a known building size no greater than
+30,000 square feet, an available or under-offer status, and a healthcare,
+education, offices, leisure, or small-industrial classification.
+
+Savills uses Scrapling's asynchronous static fetcher without a browser. One
+client paces all request starts by at least 0.4 seconds, allows no more than
+three detail requests in flight, and uses a fixed 30-second request timeout.
+Timeouts, connection failures, HTTP 429 responses, and server errors receive up
+to three attempts; permanent client errors are not retried. Direct inspection
+accepts ASCII letter/digit/hyphen stable IDs, including UUID-style and `GB...`
+identities, and does not apply the full-run market filters.
+
+Savills runs through generic status, inspection, per-source Run, run-all, and
+daily scheduling paths. Startup reconciliation creates its missing status row
+disabled and preserves any existing enabled value. This safety gate is not an
+incomplete integration and must be cleared only through the deployment sequence
+above.
+
 The fixed full-run scope is £1,000,000–£7,000,000, no more than 30,000 square
 feet, across London, Essex, Hertfordshire, Berkshire, Buckinghamshire, Kent,
 Surrey, and South East. Target sectors are healthcare, education, offices,
@@ -419,7 +497,7 @@ an otherwise available listing missing its address or size is returned with an
 `SourceListingNotFoundError` from an inaccessible or uninterpretable upstream
 with `SourceUpstreamError`.
 
-The checked-in normal tests use fakes and never access either source. Each live
+The checked-in normal tests use fakes and never access a live source. Each live
 smoke test is guarded by explicit environment opt-in and remains outside
 continuous integration.
 

@@ -302,6 +302,8 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
             "disabled": source_row("disabled", enabled=False),
             "busy": source_row("busy", current_status="running"),
             "lsh": source_row("lsh"),
+            "allsop": source_row("allsop"),
+            "savills": source_row("savills"),
             "obsolete": source_row("obsolete"),
         }
     )
@@ -314,6 +316,8 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
             ("disabled", None, None),
             ("busy", None, None),
             ("lsh", None, None),
+            ("allsop", None, None),
+            ("savills", None, None),
             ("missing", None, None),
         ],
     )
@@ -323,7 +327,12 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
 
     assert response.status_code == 202
     body = response.json()
-    assert [item["source"] for item in body["started"]] == ["rightmove", "lsh"]
+    assert [item["source"] for item in body["started"]] == [
+        "rightmove",
+        "lsh",
+        "allsop",
+        "savills",
+    ]
     assert body["skipped"] == [
         {"source": "disabled", "reason": "disabled"},
         {"source": "busy", "reason": "already_running"},
@@ -333,13 +342,19 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
     references = {item["source"]: item["batch_reference"] for item in body["started"]}
     assert references["rightmove"].startswith("rightmove-")
     assert references["lsh"].startswith("lsh-")
-    assert len(set(references.values())) == 2
+    assert references["allsop"].startswith("allsop-")
+    assert references["savills"].startswith("savills-")
+    assert len(set(references.values())) == 4
 
     assert execution_events == [
         "start:rightmove",
         "end:rightmove",
         "start:lsh",
         "end:lsh",
+        "start:allsop",
+        "end:allsop",
+        "start:savills",
+        "end:savills",
     ]
     assert sources["rightmove"].competing_claim_results == [False]
     assert sources["disabled"].calls == 0
@@ -351,10 +366,12 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
     )
     assert sources["rightmove"].observed_rows[0]["lsh"]["current_status"] == "running"
 
-    assert database.completion_order == ["rightmove", "lsh"]
+    assert database.completion_order == ["rightmove", "lsh", "allsop", "savills"]
     assert database.reservation_origins == ["manual"]
     assert database.rows["rightmove"]["last_run_status"] == "success"
     assert database.rows["lsh"]["last_run_status"] == "success"
+    assert database.rows["allsop"]["last_run_status"] == "success"
+    assert database.rows["savills"]["last_run_status"] == "success"
     assert database.rows["disabled"]["current_status"] == "idle"
     assert database.rows["busy"]["current_status"] == "running"
     assert database.rows["obsolete"]["current_status"] == "idle"
@@ -362,14 +379,20 @@ def test_run_all_reserves_reports_and_runs_eligible_sources_sequentially() -> No
     assert [batch.batch_reference for batch in ingestion_client.submissions] == [
         references["rightmove"],
         references["lsh"],
+        references["allsop"],
+        references["savills"],
     ]
     assert [batch.listings[0].source for batch in ingestion_client.submissions] == [
         "rightmove",
         "lsh",
+        "allsop",
+        "savills",
     ]
     assert [batch.source for batch in ingestion_client.submissions] == [
         "rightmove",
         "lsh",
+        "allsop",
+        "savills",
     ]
     assert all(batch.source_complete for batch in ingestion_client.submissions)
 

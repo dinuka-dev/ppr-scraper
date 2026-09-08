@@ -1,0 +1,80 @@
+{
+  "dataManager": "[]",
+  "props": {
+    "pageProps": {},
+    "initialReduxState": {
+      "propertyDetail": {
+        "isBusy": false,
+        "property": {
+          "ExternalPropertyID": "GB0123S456789",
+          "ExternalPropertyIDFormatted": "gb0123s456789",
+          "MetaInformation": {
+            "CanonicalUrl": "property-detail/gb0123s456789"
+          },
+          "AssetBaseUrl": "https://assets.savills.com/",
+          "BuyOrRent": 0,
+          "PropertyStatusFlagTranslation": "Under offer",
+          "IsSold": false,
+          "IsLet": false,
+          "IsHidden": false,
+          "CreateDate": "2026-01-02T03:04:05",
+          "ModifyDate": "2026-02-03T04:05:06+01:00",
+          "AddressLine1": "12 Example Street",
+          "AddressLine2": "London, SW1A 1AA",
+          "LocalAuthorityName": "Westminster City Council",
+          "Latitude": 51.501,
+          "Longitude": -0.141,
+          "PropertyTypes": [
+            {
+              "Type": "office",
+              "Caption": "Offices"
+            }
+          ],
+          "OwnershipTypeDescription": "Long leasehold",
+          "TenureType": "GRS_T_B",
+          "Price": 2500000,
+          "InvariantFullPriceText": "Offers in excess of £2,500,000",
+          "GuidePriceText": "Offers in excess of",
+          "Size": {
+            "SqFt": 11800,
+            "Acres": 0
+          },
+          "SizeMaximum": {
+            "SqFt": 12500,
+            "Acres": 0
+          },
+          "LandArea": {
+            "Acres": 0.75
+          },
+          "CarSpaces": 12,
+          "Description": "A self-contained office building.",
+          "LongDescription": [
+            {
+              "Head": "Description",
+              "Body": "<p>The property provides modern offices.</p><p>It has secure parking.</p>"
+            }
+          ],
+          "Location": [
+            "The property is close to Victoria station."
+          ],
+          "WebFeatureList": [
+            "12 allocated car spaces",
+            "Passenger lift",
+            "passenger lift"
+          ],
+          "PropertyCardImagesGallery": [
+            {
+              "DisplayOrder": 1,
+              "ImageUrl_L": "https://assets.savills.com/properties/GB0123S456789/second_l_gal.jpg"
+            },
+            {
+              "DisplayOrder": 0,
+              "ImageUrl_L": "https://assets.savills.com/properties/GB0123S456789/primary_l_gal.jpg"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "page": "/property-detail"
+}

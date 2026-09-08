@@ -12,6 +12,7 @@ from ppr_scraper.sources import (
     allsop,
     lsh,
     rightmove,
+    savills,
 )
 from ppr_scraper.sources.errors import SourceListingNotFoundError
 
@@ -85,7 +86,7 @@ async def test_generic_fake_uses_the_registered_source_interface() -> None:
 
 
 def test_registry_contains_coded_integrations_in_order() -> None:
-    assert list(SOURCE_REGISTRY) == ["rightmove", "lsh", "allsop"]
+    assert list(SOURCE_REGISTRY) == ["rightmove", "lsh", "allsop", "savills"]
     assert SOURCE_REGISTRY["rightmove"].scrape_all is rightmove.scrape_all
     assert SOURCE_REGISTRY["rightmove"].fetch_listing is rightmove.fetch_listing
     assert SOURCE_REGISTRY["rightmove"].name == "Rightmove"
@@ -95,6 +96,9 @@ def test_registry_contains_coded_integrations_in_order() -> None:
     assert SOURCE_REGISTRY["allsop"].scrape_all is allsop.scrape_all
     assert SOURCE_REGISTRY["allsop"].fetch_listing is allsop.fetch_listing
     assert SOURCE_REGISTRY["allsop"].name == "Allsop"
+    assert SOURCE_REGISTRY["savills"].scrape_all is savills.scrape_all
+    assert SOURCE_REGISTRY["savills"].fetch_listing is savills.fetch_listing
+    assert SOURCE_REGISTRY["savills"].name == "Savills"
 
 
 def test_application_dependencies_allow_a_controlled_source_registry() -> None:

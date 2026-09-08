@@ -132,8 +132,9 @@ This reconciliation records work that was lost with the previous in-process
 worker. It does not retry the scrape. Database-only rows remain unavailable to
 the coded registry and are never revived as runnable integrations. Missing
 coded rows are inserted with the schema's disabled default. A newly registered
-source such as `allsop` therefore appears as a disabled card that an operator
-enables deliberately after checking it.
+source such as the fourth integration, `savills`, therefore appears as a
+disabled card that an operator enables deliberately only after its live check
+and first manual-run checks succeed.
 
 ## Columns
 

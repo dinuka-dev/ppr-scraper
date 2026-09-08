@@ -9,8 +9,14 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 from ppr_scraper.auth import require_scraper_api_token
+from ppr_scraper.contracts import CanonicalListing
 from ppr_scraper.database import SourceRunClaim
 from ppr_scraper.orchestration import run_claimed_source
+from ppr_scraper.sources.errors import (
+    SourceListingNotFoundError,
+    SourceNotIntegratedError,
+    SourceUpstreamError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +112,81 @@ async def list_scrapers(request: Request) -> list[ScraperSourceStatus]:
         for source_name, source in dependencies.sources.items()
         if (status_record := statuses_by_name.get(source_name)) is not None
     ]
+
+
+@router.get(
+    "/scrapers/{source_name}/listings/{listing_id}",
+    response_model=CanonicalListing,
+    dependencies=[Depends(require_scraper_api_token)],
+)
+async def fetch_listing(
+    source_name: str,
+    listing_id: str,
+    request: Request,
+) -> CanonicalListing:
+    """Fetch one canonical listing without importing or changing run status."""
+    return await fetch_source_listing(
+        source_name=source_name,
+        listing_id=listing_id,
+        request=request,
+    )
+
+
+async def fetch_source_listing(
+    *,
+    source_name: str,
+    listing_id: str,
+    request: Request,
+) -> CanonicalListing:
+    """Share listing-inspection behavior across every registered source."""
+    dependencies = request.app.state.dependencies
+    source = dependencies.sources.get(source_name)
+    if source is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Scraper source not found",
+        )
+
+    source_label = source.name or _humanize_source_name(source_name)
+    database = dependencies.database
+    if database is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scraper source status is unavailable",
+        )
+
+    try:
+        current_status = await database.get_source_current_status(source_name)
+    except Exception:
+        logger.exception("Could not read source status [source=%s]", source_name)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scraper source status is unavailable",
+        ) from None
+
+    if current_status == "running":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{source_label} has a full run reserved or in progress",
+        )
+
+    try:
+        return await source.fetch_listing(listing_id)
+    except SourceListingNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"{source_label} listing not found",
+        ) from None
+    except SourceUpstreamError:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"{source_label} could not be accessed or interpreted",
+        ) from None
+    except SourceNotIntegratedError:
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=f"The {source_label} scraper is not integrated",
+        ) from None
 
 
 @router.post(
