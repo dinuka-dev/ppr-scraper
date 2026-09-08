@@ -1,0 +1,42 @@
+{
+  "dataManager": "[]",
+  "props": {
+    "pageProps": {},
+    "initialReduxState": {
+      "properties": {
+        "GB0123S456789": {
+          "ExternalPropertyID": "GB0123S456789",
+          "ExternalPropertyIDFormatted": "gb0123s456789",
+          "MetaInformation": {
+            "CanonicalUrl": "property-detail/gb0123s456789"
+          }
+        }
+      },
+      "listPage": {
+        "totalItems": 1,
+        "currentPage": 1,
+        "pageMap": {
+          "1": {
+            "paging": {
+              "current": 1,
+              "total": 1,
+              "first": 1,
+              "last": 1,
+              "totalItems": 1
+            },
+            "results": {
+              "Properties": [
+                "GB0123S456789"
+              ],
+              "ShareUrl": "/list?SearchList=Id_46000+Category_RegionCountyCountry&Tenure=GRS_T_B&SortOrder=SO_PCDD&Currency=GBP&CommercialSizeUnit=SquareFeet&AvailableSizeUnit=SquareFeet&MinPrice=5&CurrentPage=99"
+            },
+            "propertyIds": [
+              "GB0123S456789"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "page": "/list"
+}
