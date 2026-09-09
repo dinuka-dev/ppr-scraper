@@ -197,6 +197,7 @@ def test_generic_and_rightmove_compatibility_paths_share_start_behavior() -> Non
             "rightmove": (True, "idle"),
             "lsh": (True, "idle"),
             "savills": (True, "idle"),
+            "vailwilliams": (True, "idle"),
         }
     )
     ingestion = RecordingIngestionClient()
@@ -204,15 +205,23 @@ def test_generic_and_rightmove_compatibility_paths_share_start_behavior() -> Non
         "rightmove": RecordingSource("rightmove"),
         "lsh": RecordingSource("lsh"),
         "savills": RecordingSource("savills"),
+        "vailwilliams": RecordingSource("vailwilliams"),
     }
 
     with TestClient(run_app(database, ingestion, sources)) as client:
         compatibility = client.post("/v1/scrapers/rightmove/run", headers=AUTHORIZATION)
         generic = client.post("/v1/scrapers/lsh/run", headers=AUTHORIZATION)
         savills = client.post("/v1/scrapers/savills/run", headers=AUTHORIZATION)
+        vailwilliams = client.post(
+            "/v1/scrapers/vailwilliams/run", headers=AUTHORIZATION
+        )
 
     assert (
-        compatibility.status_code == generic.status_code == savills.status_code == 202
+        compatibility.status_code
+        == generic.status_code
+        == savills.status_code
+        == vailwilliams.status_code
+        == 202
     )
     assert compatibility.json() == {
         "source": "rightmove",
@@ -229,18 +238,25 @@ def test_generic_and_rightmove_compatibility_paths_share_start_behavior() -> Non
         "started_at": "2026-08-13T06:30:00Z",
         "batch_reference": "savills-accepted",
     }
-    assert database.claims == ["rightmove", "lsh", "savills"]
-    assert database.completions == ["rightmove", "lsh", "savills"]
+    assert vailwilliams.json() == {
+        "source": "vailwilliams",
+        "started_at": "2026-08-13T06:30:00Z",
+        "batch_reference": "vailwilliams-accepted",
+    }
+    assert database.claims == ["rightmove", "lsh", "savills", "vailwilliams"]
+    assert database.completions == ["rightmove", "lsh", "savills", "vailwilliams"]
     assert all(source.calls == 1 for source in sources.values())
     assert [batch.batch_reference for batch in ingestion.batches] == [
         "rightmove-accepted",
         "lsh-accepted",
         "savills-accepted",
+        "vailwilliams-accepted",
     ]
     assert [batch.source for batch in ingestion.batches] == [
         "rightmove",
         "lsh",
         "savills",
+        "vailwilliams",
     ]
     assert all(batch.source_complete for batch in ingestion.batches)
 
