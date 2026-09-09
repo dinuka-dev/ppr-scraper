@@ -1,0 +1,30 @@
+{
+  "id": 105893,
+  "date": "2026-08-27T18:00:17",
+  "date_gmt": "2026-08-27T17:00:17",
+  "modified": "2026-08-29T10:30:45",
+  "modified_gmt": "2026-08-29T09:30:45",
+  "link": "https://www.vailwilliams.com/property/498-wallisdown-road-bournemouth/",
+  "status": "publish",
+  "type": "property",
+  "property_type": [2],
+  "class_list": [
+    "post-105893",
+    "property",
+    "type-property",
+    "status-publish",
+    "property_type-industrial-warehouse"
+  ],
+  "_embedded": {
+    "wp:term": [
+      [
+        {
+          "id": 2,
+          "name": "Industrial / Warehouse",
+          "slug": "industrial-warehouse",
+          "taxonomy": "property_type"
+        }
+      ]
+    ]
+  }
+}

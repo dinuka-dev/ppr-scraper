@@ -442,6 +442,37 @@ async def test_due_check_reserves_enabled_savills_through_generic_run_all() -> N
 
 
 @pytest.mark.anyio
+async def test_due_check_reserves_enabled_vail_williams_through_run_all() -> None:
+    database = RecordingSchedulerDatabase(
+        schedule=daily_schedule(enabled=True, next_run_at=DUE_AT),
+        rows={"vailwilliams": {"enabled": True, "status": "idle"}},
+    )
+    execution_order: list[str] = []
+    executions = []
+    ingestion_client = RecordingIngestionClient()
+
+    accepted = await check_daily_schedule_once(
+        checked_at=CHECKED_AT,
+        sources=registered_sources(database, execution_order, "vailwilliams"),
+        database=database,
+        ingestion_client=ingestion_client,
+        schedule_execution=executions.append,
+    )
+
+    assert accepted is not None
+    assert accepted.latest_occurrence is not None
+    assert accepted.latest_occurrence.started_source_names == ("vailwilliams",)
+    assert database.rows["vailwilliams"]["origin"] == "scheduled"
+    assert database.reservation_origins == ["scheduled"]
+
+    await executions[0]()
+
+    assert execution_order == ["vailwilliams"]
+    assert database.completion_order == ["vailwilliams"]
+    assert [batch.source for batch in ingestion_client.batches] == ["vailwilliams"]
+
+
+@pytest.mark.anyio
 async def test_past_occurrence_is_recorded_as_missed_without_catch_up() -> None:
     checked_at = datetime(2026, 8, 14, 12, 0, tzinfo=UTC)
     database = RecordingSchedulerDatabase(

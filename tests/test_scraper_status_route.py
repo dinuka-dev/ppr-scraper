@@ -98,6 +98,7 @@ def test_list_returns_only_coded_sources_in_registry_order() -> None:
             SourceStatusRecord("rightmove", True, None),
             SourceStatusRecord("savills", False, None),
             SourceStatusRecord("allsop", True, None),
+            SourceStatusRecord("vailwilliams", False, None),
         )
     )
     app = status_app(
@@ -107,6 +108,7 @@ def test_list_returns_only_coded_sources_in_registry_order() -> None:
             "lsh": registered_source("lsh", "LSH"),
             "allsop": registered_source("allsop", "Allsop"),
             "savills": registered_source("savills", "Savills"),
+            "vailwilliams": registered_source("vailwilliams", "Vail Williams"),
         },
     )
 
@@ -139,8 +141,16 @@ def test_list_returns_only_coded_sources_in_registry_order() -> None:
             "enabled": False,
             "latest_attempt": None,
         },
+        {
+            "source": "vailwilliams",
+            "name": "Vail Williams",
+            "enabled": False,
+            "latest_attempt": None,
+        },
     ]
-    assert database.list_calls == [("rightmove", "lsh", "allsop", "savills")]
+    assert database.list_calls == [
+        ("rightmove", "lsh", "allsop", "savills", "vailwilliams")
+    ]
 
 
 def test_running_attempt_contains_no_previous_completed_result() -> None:

@@ -247,6 +247,79 @@ def test_generic_savills_route_keeps_safe_source_failure_semantics(
     assert source.fetched_ids == ["GB0455L301285"]
 
 
+def test_generic_vailwilliams_route_uses_the_registered_fetch_only_operation() -> None:
+    listing_id = "48213"
+    listing = canonical_rightmove_listing(listing_id).model_copy(
+        update={
+            "source": "vailwilliams",
+            "listing_url": f"https://www.vailwilliams.com/property/{listing_id}",
+        }
+    )
+    source = FakeRightmove(result=listing)
+    database = RecordingStatusDatabase()
+    database.source_row["source_name"] = "vailwilliams"
+    original_source_row = deepcopy(database.source_row)
+
+    with TestClient(
+        listing_app(
+            source,
+            database,
+            source_name="vailwilliams",
+            source_label="Vail Williams",
+        )
+    ) as client:
+        response = client.get(
+            f"/v1/scrapers/vailwilliams/listings/{listing_id}",
+            headers=AUTHORIZATION,
+        )
+
+    assert response.status_code == 200
+    assert response.json() == listing.model_dump(mode="json")
+    assert source.fetched_ids == [listing_id]
+    assert source.complete_scrape_count == 0
+    assert database.status_reads == ["vailwilliams"]
+    assert database.source_row == original_source_row
+
+
+@pytest.mark.parametrize(
+    ("source_error", "expected_status", "expected_detail"),
+    [
+        (SourceListingNotFoundError("missing"), 404, "Vail Williams listing not found"),
+        (
+            SourceUpstreamError("private upstream detail"),
+            502,
+            "Vail Williams could not be accessed or interpreted",
+        ),
+    ],
+)
+def test_generic_vailwilliams_route_keeps_safe_source_failure_semantics(
+    source_error: Exception,
+    expected_status: int,
+    expected_detail: str,
+) -> None:
+    source = FakeRightmove(error=source_error)
+    database = RecordingStatusDatabase()
+    database.source_row["source_name"] = "vailwilliams"
+
+    with TestClient(
+        listing_app(
+            source,
+            database,
+            source_name="vailwilliams",
+            source_label="Vail Williams",
+        )
+    ) as client:
+        response = client.get(
+            "/v1/scrapers/vailwilliams/listings/48213",
+            headers=AUTHORIZATION,
+        )
+
+    assert response.status_code == expected_status
+    assert response.json() == {"detail": expected_detail}
+    assert "private" not in response.text
+    assert source.fetched_ids == ["48213"]
+
+
 def test_listing_url_is_not_accepted_in_place_of_a_stable_listing_id() -> None:
     source = FakeRightmove(result=canonical_rightmove_listing())
     database = RecordingStatusDatabase()
@@ -275,6 +348,34 @@ def test_reserved_or_running_full_run_blocks_listing_fetch() -> None:
     assert response.status_code == 409
     assert response.json() == {
         "detail": "Rightmove has a full run reserved or in progress"
+    }
+    assert source.fetched_ids == []
+    assert database.source_row == original_source_row
+
+
+def test_reserved_or_running_vailwilliams_full_run_blocks_listing_fetch() -> None:
+    source = FakeRightmove(result=canonical_rightmove_listing())
+    database = RecordingStatusDatabase()
+    database.source_row["source_name"] = "vailwilliams"
+    database.source_row["current_status"] = "running"
+    original_source_row = deepcopy(database.source_row)
+
+    with TestClient(
+        listing_app(
+            source,
+            database,
+            source_name="vailwilliams",
+            source_label="Vail Williams",
+        )
+    ) as client:
+        response = client.get(
+            "/v1/scrapers/vailwilliams/listings/48213",
+            headers=AUTHORIZATION,
+        )
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "Vail Williams has a full run reserved or in progress"
     }
     assert source.fetched_ids == []
     assert database.source_row == original_source_row
@@ -356,3 +457,31 @@ def test_registered_savills_route_rejects_invalid_id_without_a_live_request() ->
     assert response.status_code == 404
     assert response.json() == {"detail": "Savills listing not found"}
     assert database.status_reads == ["savills"]
+
+
+def test_registered_vailwilliams_route_rejects_invalid_id_without_a_live_request() -> (
+    None
+):
+    database = RecordingStatusDatabase()
+    database.source_row["source_name"] = "vailwilliams"
+    dependencies = ApplicationDependencies(
+        settings=Settings(
+            database_url="postgresql://test:test@database.invalid:5432/ppr",
+            scraper_api_token="inbound-test-token",
+            ppr_ingestion_url="https://ppr.invalid/v1/property-batches",
+            ppr_ingestion_token="outbound-test-token",
+            _env_file=None,
+        ),
+        sources=SOURCE_REGISTRY,
+        database=database,
+    )
+
+    with TestClient(create_app(dependencies=dependencies)) as client:
+        response = client.get(
+            "/v1/scrapers/vailwilliams/listings/not_a_listing_id",
+            headers=AUTHORIZATION,
+        )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Vail Williams listing not found"}
+    assert database.status_reads == ["vailwilliams"]

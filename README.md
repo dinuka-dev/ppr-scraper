@@ -8,9 +8,9 @@ listing inspection at the source boundary. It can also reserve and run every
 eligible coded source sequentially. The service owns one disabled-by-default
 UK-local daily schedule that authenticated clients can inspect and enable. A
 scheduler loop in the service process evaluates that schedule approximately
-once per minute. Completed Rightmove, LSH, Allsop, and Savills results are
-adapted to the canonical contract and submitted to PPR. Savills is the fourth
-integrated source.
+once per minute. Completed Rightmove, LSH, Allsop, Savills, and Vail Williams results are
+adapted to the canonical contract and submitted to PPR. Vail Williams is the
+fifth integrated source.
 
 ## Requirements
 
@@ -69,8 +69,9 @@ curl -X POST \
 ```
 
 Replace `{source}` with a slug returned by `GET /v1/scrapers`: `rightmove`,
-`lsh`, `allsop`, or `savills`. These are the valid slugs for source status,
-fetch-only listing inspection, per-source Run, run-all, and daily scheduling.
+`lsh`, `allsop`, `savills`, or `vailwilliams`. These are the valid slugs for
+source status, fetch-only listing inspection, per-source Run, run-all, and
+daily scheduling.
 An eligible run is atomically reserved and returns `202`
 with the source slug, timezone-aware start time, and unique source-prefixed
 batch reference before source work executes in process. Unknown coded-source
@@ -285,9 +286,45 @@ validates mapped eligible listings. If the complete live catalogue contains no
 eligible listing at that moment, the mapping assertion is reported as skipped;
 live listing counts are deliberately not fixed acceptance targets.
 
+Run the opt-in live Vail Williams fetch smoke test with a current numeric
+WordPress property ID:
+
+```bash
+RUN_VAILWILLIAMS_LIVE=1 \
+VAILWILLIAMS_LIVE_LISTING_ID=105893 \
+uv run pytest -m live tests/test_vailwilliams_live.py
+```
+
+The Vail Williams smoke test calls only the public fetch-only source
+operation. It checks the source slug, the numeric stable listing identity,
+revalidates the returned listing against the strict canonical model, and
+confirms that its absolute `vailwilliams.com` public detail URL is reachable.
+It submits nothing to PPR, reserves no source run, and reads or changes no
+persisted source status. Use a current ID; the example is illustrative and is
+not expected to remain live.
+
+For the stronger, slower live discovery check, add the discovery opt-in:
+
+```bash
+RUN_VAILWILLIAMS_LIVE=1 \
+RUN_VAILWILLIAMS_LIVE_DISCOVERY=1 \
+VAILWILLIAMS_LIVE_LISTING_ID=105893 \
+uv run pytest -m live tests/test_vailwilliams_live.py
+```
+
+This runs every configured location search, Vail Williams detail retrieval,
+WordPress enrichment, and postcode verification through the public
+full-source operation, but does not submit the resulting snapshot. It requires
+a complete snapshot when upstream systems are healthy and validates mapped
+eligible listings. If the complete live catalogue contains no eligible
+property at that moment, the mapping assertion is reported as skipped rather
+than treated as a failure; live listing counts are deliberately not fixed
+acceptance targets.
+
 The normal test suite never makes a request to Rightmove, LSH, the LSH sitemap,
-the postcode lookup service, Allsop, or Savills. Live source tests are guarded
-by their explicit environment opt-ins and skip during ordinary test and CI runs.
+the postcode lookup service, Allsop, Savills, Vail Williams, or the Vail
+Williams WordPress endpoint. Live source tests are guarded by their explicit
+environment opt-ins and skip during ordinary test and CI runs.
 
 ## Environment contract
 
@@ -385,6 +422,28 @@ sequence before production enablement:
    Savills run logs.
 6. Only after that run succeeds should Savills be allowed to participate in
    run-all or the globally enabled daily schedule.
+
+Vail Williams follows the same disabled-first gate. Deployment must not enable
+it automatically or change an existing operator-owned `enabled` value. Use
+this sequence before production enablement:
+
+1. Run the opt-in live Vail Williams fetch smoke test with a current numeric
+   listing ID. Run the stronger live discovery check too when requested by the
+   operator.
+2. Deploy and restart the service so startup reconciliation inserts the
+   missing `vailwilliams` row with the database default `enabled = FALSE`.
+3. Confirm the Vail Williams card is present and disabled in the Scraper
+   Control Room.
+4. Enable only Vail Williams through the database-owned process:
+
+   ```sql
+   UPDATE scraper_sources SET enabled = TRUE WHERE source_name = 'vailwilliams';
+   ```
+
+5. Start one manual Vail Williams run, then inspect its ingestion counts and
+   concise Vail Williams run logs.
+6. Only after that run succeeds should Vail Williams be allowed to participate
+   in run-all or the globally enabled daily schedule.
 
 The default test command remains network-isolated. The PostgreSQL
 reconciliation integration coverage is run explicitly against a database on
@@ -496,6 +555,50 @@ an otherwise available listing missing its address or size is returned with an
 `fetch_listing` distinguishes a missing listing with
 `SourceListingNotFoundError` from an inaccessible or uninterpretable upstream
 with `SourceUpstreamError`.
+
+Vail Williams is the fifth registered source and exposes the same two
+operations from `sources/vailwilliams/`. Its stable listing identity is the
+numeric WordPress property post ID. Full runs search London, Essex,
+Hertfordshire, Berkshire, Buckinghamshire, Kent, Surrey, and then the broad
+South East search, sequentially and in that order. The exact post-detail gates
+are for-sale listings priced inclusively from £1,000,000 through £7,000,000,
+with a known building size no greater than 30,000 square feet, an available or
+under-offer status, and a healthcare, education, offices, leisure, or
+small-industrial classification.
+
+Discovery is sequential by configured location and page, and first-seen
+candidates by numeric listing ID win over later duplicates. Detail retrieval
+uses Scrapling's asynchronous static fetcher without a browser, with no more
+than three requests in flight, every request start globally staggered by at
+least 0.4 seconds, a fixed 30-second timeout, and up to three attempts for
+timeouts, connection failures, HTTP 429, and server errors; permanent client
+errors are not retried. The official WordPress property endpoint enriches
+first-listed and last-updated timestamps and, when available, property-type
+evidence; its failure is best effort and does not discard otherwise usable
+listings or make the snapshot incomplete. Postcodes.io bulk lookup is the
+authoritative full-run geography check: a verified postcode inside a
+configured location supplies local authority and region, an unverifiable or
+out-of-area postcode is excluded, and a total postcode-verification outage
+fails a run that found properties requiring verification.
+
+Direct inspection accepts only a non-empty numeric WordPress property post ID,
+resolves it through that official endpoint to obtain the canonical public
+detail URL, and does not apply the full-run location, price, size, sector,
+transaction, or status filters. Its postcode geography is best effort, and an
+otherwise available listing missing its address or square-foot size is
+returned with an `unknown` status. `fetch_listing` distinguishes a missing
+listing with `SourceListingNotFoundError` from an inaccessible or
+uninterpretable upstream with `SourceUpstreamError`. The integration returns
+canonical data in memory only; it never writes the standalone scraper's
+listing, run-summary, cache, or debug-HTML files.
+
+Vail Williams runs through generic status, inspection, per-source Run,
+run-all, and daily scheduling paths. Startup reconciliation creates its
+missing status row disabled and preserves any existing enabled value. This
+safety gate is not an incomplete integration and must be cleared only through
+the deployment sequence above. The external standalone Vail Williams scraper
+project is behavioral reference only; it is never imported, executed,
+modified, or deployed by this service.
 
 The checked-in normal tests use fakes and never access a live source. Each live
 smoke test is guarded by explicit environment opt-in and remains outside

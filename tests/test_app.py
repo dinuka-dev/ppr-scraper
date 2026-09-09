@@ -70,7 +70,9 @@ def test_lifespan_reconciles_registered_sources_and_closes_database() -> None:
 
     with TestClient(app) as client:
         assert client.get("/health").status_code == 200
-        assert database.started_with == [("rightmove", "lsh", "allsop", "savills")]
+        assert database.started_with == [
+            ("rightmove", "lsh", "allsop", "savills", "vailwilliams")
+        ]
         assert database.close_count == 0
 
     assert database.close_count == 1
